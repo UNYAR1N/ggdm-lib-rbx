@@ -1,16 +1,21 @@
 --[[
-    GGDM UI Library v3.9
+    GGDM UI Library v4.0
     Full-screen osu!-style carousel / retro-cute / modal backdrop / live themes / synthesized SFX
     Client-sided (Delta / PC / Mobile)
 
-    โหลดแบบ raw link:
+    Load via raw link:
         local GGDM = loadstring(game:HttpGet("https://raw.githubusercontent.com/<user>/<repo>/main/ggdm.lib.lua"))()
         local Window = GGDM:CreateWindow({Title = "My Hub", Logo = "rbxassetid://123456", Theme = "Ocean"})
 
-    ดูตัวอย่างเต็มได้ในไฟล์ ggdm.example.lua
+    Music:     Window.Music (AddTrack / RemoveTrack / PlayTrack / Next / Prev / Toggle / Stop / Seek / SetShuffle / SetLoop /
+               SetVolume / OnChanged), Window:ToggleMusicLibrary(), Tab:AddMusicLibrary(), cfg.MusicTracks / MusicShuffle / RememberMusic
+    Language:  cfg.Language / Translations, Window:SetLanguage / AddTranslation / OnLanguageChanged / T, Tab:AddLanguagePicker(),
+               GGDM:AddLocale(code, map, name), GGDM.Locales / LocaleNames / LocaleOrder
+
+    See ggdm.example.lua for a full example
 ]]
 
-local GGDM = {Version = "3.9", Flags = {}, Volume = 1, Muted = false}
+local GGDM = {Version = "4.0", Flags = {}, Volume = 1, Muted = false}
 
 local Players          = game:GetService("Players")
 local TweenService     = game:GetService("TweenService")
@@ -65,7 +70,7 @@ local CARD_TEXT = Color3.fromRGB(196, 190, 222)
 local CARD_SUB  = Color3.fromRGB(236, 226, 255)
 
 --==================== Theme engine ====================--
--- เปลี่ยนธีม/accent สด ๆ ได้: ค่าใน GGDM.Theme ถูกแก้ในที่เดิม แล้วไล่ย้อมสีทุก instance ที่ใช้สีธีมอยู่
+-- Live theme/accent switching: values in GGDM.Theme are mutated in place, then every instance using theme colors is recolored
 local THEME_KEYS = {"White", "Text", "SubText", "Accent", "Accent2", "AccentLight", "AccentDark", "Success", "Warning",
     "Error", "Background", "Surface", "Surface2", "Surface3", "Shade", "Stroke", "Backdrop", "Nebula"}
 
@@ -75,7 +80,7 @@ end
 local function Clone(t) local o = {} for k, v in pairs(t) do o[k] = v end return o end
 local function Clamp01(x) return math.max(0, math.min(1, x)) end
 
--- สร้างชุดสี accent 4 ตัวจากสีเดียว
+-- Build a set of 4 accent colors from a single color
 local function AccentSet(c, c2)
     local h, s, v = c:ToHSV()
     return {
@@ -86,7 +91,7 @@ local function AccentSet(c, c2)
     }
 end
 
--- สร้างพาเลตต์ทั้งชุด (พื้นหลัง/พื้นผิวย้อมตามโทนสี) จาก accent
+-- Build a full palette (background/surfaces tinted toward the accent) from an accent
 local function MakePalette(accent, o)
     o = o or {}
     local ah = accent:ToHSV()
@@ -101,7 +106,7 @@ local function MakePalette(accent, o)
     return p
 end
 
--- ให้ทุกคีย์ในธีมมีสีไม่ซ้ำกัน (ไม่งั้นย้อมสีกลับไม่ถูก)
+-- Make every theme key a unique color (otherwise recoloring back would be ambiguous)
 local function Distinct(p)
     local seen = {}
     for _, k in ipairs(THEME_KEYS) do
@@ -129,7 +134,7 @@ GGDM.Themes = {
 GGDM.ThemeOrder = {"Violet", "Ocean", "Rose", "Mint", "Sunset", "Sakura", "Slate", "Amber"}
 GGDM.MakePalette, GGDM.AccentSet = MakePalette, AccentSet
 
--- สีสีเก่า -> ชื่อคีย์ (เพิ่มอย่างเดียว) ใช้แปลงค่าสีที่ถูกจำไว้ตอนสร้างปุ่ม ให้เป็นสีธีมปัจจุบันเสมอ
+-- Old color -> key name (append-only); maps colors remembered at construction time to the current theme color
 local Alias = {}
 local function AddAlias() for _, k in ipairs(THEME_KEYS) do Alias[RGBKey(Theme[k])] = k end end
 AddAlias()
@@ -139,7 +144,7 @@ local function Resolve(c)
 end
 
 local function ApplyPalette(p)
-    AddAlias()                       -- จำสีของธีมก่อนหน้าไว้ก่อนเปลี่ยน
+    AddAlias()                       -- remember the previous theme colors before switching
     for _, k in ipairs(THEME_KEYS) do if p[k] then Theme[k] = p[k] end end
     Distinct(Theme)
     AddAlias()
@@ -185,15 +190,15 @@ local function RecolorTree(root)
 end
 
 --==================== Sounds ====================--
--- เสียงทั้งหมดสังเคราะห์เองเป็นไฟล์ WAV (ไม่พึ่ง asset id ที่อาจโดนลบ/โดน moderate)
--- ใช้ได้เมื่อ executor มี writefile + getcustomasset (Delta มี) ถ้าไม่มีจะ fallback เป็นเสียงในตัว Roblox
+-- All sounds are synthesized as WAV files (no dependency on asset ids that may be deleted/moderated)
+-- Works when the executor has writefile + getcustomasset (Delta does); otherwise falls back to built-in Roblox sounds
 local S_CLICK  = "rbxasset://sounds/clickfast.wav"
 local S_SWITCH = "rbxasset://sounds/switch.wav"
 local S_PING   = "rbxasset://sounds/electronicpingshort.wav"
 local S_SWOOSH = "rbxasset://sounds/swoosh.wav"
 
 local SFX_VER, SFX_DIR = "v1", "GGDM_SFX"
-local BELL = {{1, 1}, {2.76, 0.32}, {5.4, 0.1}}   -- ฮาร์โมนิกแบบระฆังเล็ก ๆ ใส ๆ
+local BELL = {{1, 1}, {2.76, 0.32}, {5.4, 0.1}}   -- small, clear bell-like harmonics
 local SOFT = {{1, 1}, {2, 0.22}}
 
 local SFX_DEFS = {
@@ -271,13 +276,13 @@ local SFX = BuildSfx()
 
 local function A(id) return "rbxassetid://" .. id end
 local VOL = 1.6
--- Id = เสียงจริง, Fallback = เสียงสังเคราะห์ (ใช้ถ้าโหลด asset ไม่ได้), Jitter = สุ่ม pitch เล็กน้อยให้ฟังนุ่ม
+-- Id = real sound, Fallback = synthesized sound (used if the asset fails to load), Jitter = small random pitch variation for a softer feel
 GGDM.Sounds = {
     Hover       = {Id = SFX.hover or S_CLICK,  Volume = 0.16, Gap = 0.05,  Jitter = 0.10},
     Tick        = {Id = SFX.tick or S_CLICK,   Volume = 0.16, Gap = 0.035, Jitter = 0.08},
     Click       = {Id = A(9120146349),   Fallback = SFX.click or S_CLICK,   Volume = 1.0, Gap = 0.03, Jitter = 0.07},
-    Toggle      = {Id = A(9120146349),   Fallback = SFX.click or S_CLICK,   Volume = 1.0, Gap = 0.03, Jitter = 0.07},   -- เสียงเดียวกับปุ่ม
-    Switch      = {Id = A(9120146349),   Fallback = SFX.click or S_CLICK,   Volume = 1.0, Gap = 0.03, Jitter = 0.07},   -- เสียงเดียวกับปุ่ม
+    Toggle      = {Id = A(9120146349),   Fallback = SFX.click or S_CLICK,   Volume = 1.0, Gap = 0.03, Jitter = 0.07},   -- same sound as buttons
+    Switch      = {Id = A(9120146349),   Fallback = SFX.click or S_CLICK,   Volume = 1.0, Gap = 0.03, Jitter = 0.07},   -- same sound as buttons
     Scroll      = {Id = A(93076868992220), Fallback = SFX.tick or S_CLICK,  Volume = 1.0, Gap = 0.06, Jitter = 0.10},
     Type        = {Id = A(93076868992220), Fallback = SFX.type or S_CLICK,  Volume = 0.8, Gap = 0.04, Jitter = 0.14},
     Tab         = {Id = A(106553517979212), Fallback = SFX.tab or S_PING,   Volume = VOL, Gap = 0.05, Jitter = 0.04},
@@ -309,7 +314,7 @@ function GGDM:Play(name, speedMul, volMul)
         s.Name = "GGDM_Sfx"
         s.SoundId = (d.Bad and d.Fallback) or d.Id
         s.Volume = (d.Volume or 0.5) * (volMul or 1) * GGDM.Volume
-        local jit = d.Jitter or 0.06                       -- สุ่ม pitch เล็กน้อยกันเสียงซ้ำจนแข็ง
+        local jit = d.Jitter or 0.06                       -- small random pitch to avoid harsh repetition
         s.PlaybackSpeed = (d.Speed or 1) * (speedMul or 1) * (1 + (math.random() - 0.5) * 2 * jit)
         s.Parent = SoundService
         s:Play()
@@ -319,15 +324,73 @@ function GGDM:Play(name, speedMul, volMul)
 end
 local function Sfx(name, speedMul, volMul) GGDM:Play(name, speedMul, volMul) end
 
+--==================== Localization ====================--
+-- English text is the key: GGDM.Locales[code][english text] = translation.
+-- Anything without a translation is shown as written, so user text works with or without translations.
+GGDM.Lang = "en"
+GGDM.Locales = {en = {}}
+GGDM.LocaleNames = {en = "English"}
+GGDM.LocaleOrder = {"en"}
+
+local function ResolveLocale(code)
+    if type(code) ~= "string" or code == "" then return nil end
+    code = (string.lower(code):gsub("_", "-"))
+    if GGDM.Locales[code] then return code end
+    local base = code:match("^(%a+)")
+    if base and GGDM.Locales[base] then return base end
+end
+
+local function Tr(key, ...)
+    if type(key) ~= "string" then return key end
+    local L = GGDM.Locales[GGDM.Lang]
+    local s = (L and L[key]) or key
+    if select("#", ...) > 0 then
+        local ok, r = pcall(string.format, s, ...)
+        if ok then return r end
+    end
+    return s
+end
+GGDM.Tr = Tr
+
+-- Add or extend a language: GGDM:AddLocale("fr", {["Cancel"] = "Annuler"}, "Francais")
+function GGDM:AddLocale(code, map, displayName)
+    code = string.lower(tostring(code))
+    local L = GGDM.Locales[code]
+    if not L then L = {}; GGDM.Locales[code] = L; table.insert(GGDM.LocaleOrder, code) end
+    for k, v in pairs(map or {}) do L[k] = v end
+    if displayName then GGDM.LocaleNames[code] = displayName end
+    return L
+end
+
+-- Picks a supported language from the Roblox locale of the player (falls back to English)
+function GGDM.DetectLanguage()
+    local ok, id = pcall(function() return game:GetService("LocalizationService").RobloxLocaleId end)
+    return ResolveLocale(ok and id or "") or "en"
+end
+
 --==================== Helpers ====================--
 local function Create(class, props, children)
     local inst = Instance.new(class)
-    local parent
+    local parent, keyText, keyHint
     if props then
+        local plain = props.NoTr or props.RichText
         for k, v in pairs(props) do
-            if k == "Parent" then parent = v else inst[k] = v end
+            if k == "Parent" then
+                parent = v
+            elseif k ~= "NoTr" then
+                -- remember the original (English) text so the language can be switched live
+                if k == "Text" and type(v) == "string" and v ~= "" and not plain
+                    and (class == "TextLabel" or class == "TextButton" or class == "TextBox") then
+                    keyText = v; v = Tr(v)
+                elseif k == "PlaceholderText" and type(v) == "string" and v ~= "" then
+                    keyHint = v; v = Tr(v)
+                end
+                inst[k] = v
+            end
         end
     end
+    if keyText then inst:SetAttribute("GGDM_L", keyText); inst:SetAttribute("GGDM_LT", inst.Text) end
+    if keyHint then inst:SetAttribute("GGDM_P", keyHint); inst:SetAttribute("GGDM_PT", inst.PlaceholderText) end
     if children then
         for _, c in ipairs(children) do c.Parent = inst end
     end
@@ -338,7 +401,7 @@ end
 local function Tween(obj, t, props, style, dir)
     if not obj:GetAttribute("GGDM_NoTheme") then
         for k, v in pairs(props) do
-            if typeof(v) == "Color3" then props[k] = Resolve(v) end   -- สีที่จำไว้ตอนสร้าง -> สีธีมปัจจุบัน
+            if typeof(v) == "Color3" then props[k] = Resolve(v) end   -- color remembered at construction -> current theme color
         end
     end
     local tw = TweenService:Create(obj, TweenInfo.new(t, style or QUINT, dir or Enum.EasingDirection.Out), props)
@@ -387,6 +450,17 @@ local function Label(props, children)
     props.TextXAlignment = props.TextXAlignment or LEFT
     return Create("TextLabel", props, children)
 end
+-- Set a text that should follow the active language (also keeps it translatable after a live switch)
+local function LText(inst, text)
+    text = tostring(text)
+    if inst.RichText then inst.Text = text; return end
+    local t = Tr(text)
+    inst:SetAttribute("GGDM_L", text)
+    inst:SetAttribute("GGDM_LT", t)
+    inst.Text = t
+end
+local function LGet(inst) return inst:GetAttribute("GGDM_L") or inst.Text end
+
 local function TextWidth(text, size, font)
     return TextService:GetTextSize(text, size, font, Vector2.new(10000, 100)).X
 end
@@ -395,11 +469,11 @@ local function IsPress(i) return i.UserInputType == MB1 or i.UserInputType == TO
 local function IsMove(i, drag) return i == drag or (drag.UserInputType == MB1 and i.UserInputType == MMOVE) end
 local function IsRelease(i, drag) return i == drag or (drag.UserInputType == MB1 and i.UserInputType == MB1) end
 
--- ScreenGui ใช้ IgnoreGuiInset=true (เต็มจอจริง) แต่ InputObject.Position ไม่รวม inset ของ topbar
--- จึงต้องบวก inset กลับก่อนเทียบกับ AbsolutePosition
--- แปลงพิกัดจาก InputObject.Position ให้ตรงกับพื้นที่ของ ScreenGui (เต็มจอ)
---   PC    : GetMouseLocation() คือพิกัดหน้าจอจริงอยู่แล้ว
---   มือถือ : วัด offset จริงจาก ScreenGui probe ที่ใช้ inset แบบปกติ (ครอบคลุมทั้ง topbar และรอยเว้า)
+-- ScreenGui uses IgnoreGuiInset=true (true fullscreen) but InputObject.Position excludes the topbar inset,
+-- so the inset has to be added back before comparing with AbsolutePosition
+-- Convert InputObject.Position into ScreenGui (fullscreen) space
+--   PC     : GetMouseLocation() is already in real screen coordinates
+--   Mobile : measure the real offset from a probe ScreenGui that uses the normal inset (covers both the topbar and the notch)
 local ProbeFrame
 local function ToGui(p)
     if not IsMobile then
@@ -412,7 +486,7 @@ local function ToGui(p)
     return Vector2.new(p.X + o.X, p.Y + o.Y)
 end
 
--- ขอบปลอดภัย (รอยเว้า/เจาะจอ) หน่วยพิกเซลจริง
+-- safe area (notch/cutout) in real pixels
 local function GetSafe()
     local l, r = 0, 0
     pcall(function()
@@ -514,8 +588,8 @@ local function GetEnv()
 end
 
 --==================== File system / image loading ====================--
--- ห่อ writefile/readfile/isfile/makefolder/listfiles/delfile ให้ปลอดภัย
--- ถ้า executor ไม่มี จะเก็บไว้ในหน่วยความจำแทน (ใช้ได้ในรอบนั้นเท่านั้น)
+-- Safe wrappers around writefile/readfile/isfile/makefolder/listfiles/delfile
+-- If the executor lacks them, data is kept in memory instead (valid for this session only)
 local Mem = {}
 local FS = {}
 GGDM.FS = FS
@@ -587,8 +661,8 @@ local function Djb(s)
     return string.format("%08x", h)
 end
 
--- src: asset id (ตัวเลข/สตริงตัวเลข), rbxassetid://..., raw link https://..., หรือพาธไฟล์ใน workspace ของ executor
--- cb(image) ถูกเรียกพร้อมสตริงรูปที่ใช้กับ ImageLabel.Image ได้ (หรือ nil ถ้าโหลดไม่ได้)
+-- src: asset id (number/numeric string), rbxassetid://..., raw link https://..., or a file path in the executor workspace
+-- cb(image) is called with a string usable as ImageLabel.Image (or nil if it could not be loaded)
 local ImgCache = {}
 function GGDM.ResolveImage(src, cb)
     if type(src) == "number" then return cb("rbxassetid://" .. math.floor(src)) end
@@ -601,7 +675,7 @@ function GGDM.ResolveImage(src, cb)
         if ImgCache[src] then return cb(ImgCache[src]) end
         task.spawn(function()
             if typeof(getcustomasset) ~= "function" or not FS.Supported() then
-                warn("[GGDM] executor ไม่มี getcustomasset/writefile โหลดรูปจากลิงก์ไม่ได้")
+                warn("[GGDM] executor lacks getcustomasset/writefile; cannot load images from links")
                 return cb(nil)
             end
             FS.MakeFolder("GGDM")
@@ -610,7 +684,7 @@ function GGDM.ResolveImage(src, cb)
             if not FS.Exists(path) then
                 local body = HttpGetRaw(src)
                 if not body or #body < 16 or body:sub(1, 1) == "<" then
-                    warn("[GGDM] โหลดรูปไม่สำเร็จ: " .. src)
+                    warn("[GGDM] failed to load image: " .. src)
                     return cb(nil)
                 end
                 FS.Write(path, body)
@@ -625,6 +699,71 @@ function GGDM.ResolveImage(src, cb)
         return cb(ok and asset or nil)
     end
     cb(nil)
+end
+
+--==================== Audio sources / asset info ====================--
+-- Classifies a music source: returns "id", "<digits>" (asset id, roblox.com links included) or "url", "<raw link>"
+local function ParseAudio(src)
+    if type(src) == "number" then return "id", string.format("%.0f", src) end
+    if type(src) ~= "string" then return nil end
+    src = src:match("^%s*(.-)%s*$")
+    local d = src:match("^(%d+)$") or src:match("^rbxassetid://(%d+)")
+    if d and #d >= 3 then return "id", d end
+    if src:match("^https?://[%w%.%-]*roblox%.com/") then
+        local d2 = src:match("[?&]id=(%d+)") or src:match("/(%d%d%d%d%d+)")
+        if d2 then return "id", d2 end
+        return nil
+    end
+    if src:match("^https?://") then return "url", src end
+end
+
+-- GGDM.ResolveAudio(src, cb): cb(soundId, assetId) -- src: asset id / rbxassetid:// / roblox.com link / raw link (mp3, ogg, wav...)
+-- Raw links are downloaded to GGDM/cache and played through getcustomasset (needs writefile + getcustomasset).
+local AudCache = {}
+function GGDM.ResolveAudio(src, cb)
+    local kind, v = ParseAudio(src)
+    if kind == "id" then return cb("rbxassetid://" .. v, v) end
+    if kind ~= "url" then return cb(nil) end
+    if AudCache[v] then return cb(AudCache[v]) end
+    task.spawn(function()
+        if typeof(getcustomasset) ~= "function" or not FS.Supported() then
+            warn("[GGDM] executor lacks getcustomasset/writefile; cannot load audio from links")
+            return cb(nil)
+        end
+        local low = v:lower()
+        local ext = low:match("%.(mp3)") or low:match("%.(ogg)") or low:match("%.(wav)") or low:match("%.(flac)") or "mp3"
+        FS.MakeFolder("GGDM")
+        FS.MakeFolder("GGDM/cache")
+        local path = "GGDM/cache/aud_" .. Djb(v) .. "." .. ext
+        if not FS.Exists(path) then
+            local body = HttpGetRaw(v)
+            if not body or #body < 64 or body:sub(1, 1) == "<" then
+                warn("[GGDM] failed to load audio: " .. v)
+                return cb(nil)
+            end
+            FS.Write(path, body)
+        end
+        local ok, asset = pcall(getcustomasset, path)
+        if ok and asset then AudCache[v] = asset; cb(asset) else cb(nil) end
+    end)
+end
+
+-- Title / creator of an uploaded asset (cached); cb(nil) when it cannot be fetched
+local InfoCache = {}
+local function AssetInfo(id, cb)
+    if InfoCache[id] then return cb(InfoCache[id]) end
+    task.spawn(function()
+        local ok, info = pcall(function()
+            return game:GetService("MarketplaceService"):GetProductInfo(tonumber(id), Enum.InfoType.Asset)
+        end)
+        local out
+        if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
+            local artist = type(info.Creator) == "table" and type(info.Creator.Name) == "string" and info.Creator.Name or nil
+            out = {Name = info.Name, Artist = artist}
+            InfoCache[id] = out
+        end
+        cb(out)
+    end)
 end
 
 --==================== Syntax highlight (Lua) ====================--
@@ -770,7 +909,7 @@ function GGDM:CreateWindow(cfg)
     self.ConfigFolder = cfg.ConfigFolder or "GGDM"
     self.RememberTheme = cfg.RememberTheme ~= false
 
-    -- ธีม: cfg.Theme (ชื่อ/ตาราง) > ที่เคยบันทึกไว้ > Violet
+    -- Theme: cfg.Theme (name/table) > previously saved > Violet
     do
         local saved
         if self.RememberTheme and cfg.Theme == nil and FS.Supported() then
@@ -795,6 +934,23 @@ function GGDM:CreateWindow(cfg)
             if saved.Accent2 then local ok2, c2 = pcall(Color3.fromHex, saved.Accent2); if ok2 then acc2 = c2 end end
         end
         if acc then ApplyPalette(AccentSet(acc, acc2)); self.AccentColor, self.Accent2Color = acc, acc2 end
+    end
+    -- Language: cfg.Language ("en", "th", ..., "auto") > previously saved > English
+    self.RememberLanguage = cfg.RememberLanguage ~= false
+    self.RememberMusic = cfg.RememberMusic ~= false
+    self.LangListeners = {}
+    for code, map in pairs(cfg.Translations or {}) do GGDM:AddLocale(code, map) end
+    do
+        local want = cfg.Language
+        if want == nil and self.RememberLanguage and FS.Supported() then
+            local raw = FS.Read(self.ConfigFolder .. "/_lang.json")
+            if raw then
+                local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
+                if ok and type(d) == "table" then want = d.Language end
+            end
+        end
+        if want == "auto" then want = GGDM.DetectLanguage() end
+        GGDM.Lang = ResolveLocale(want or "en") or "en"
     end
     self.Opened, self.Destroyed = false, false
     self.Tabs, self.Connections, self.Steppers, self.Scaled = {}, {}, {}, {}
@@ -835,11 +991,11 @@ function GGDM:CreateWindow(cfg)
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999999})
     pcall(function() Gui.DisplayOrder = 2147483647 end)
     pcall(function() Gui.OnTopOfCoreBlur = true end)
-    pcall(function() Gui.ScreenInsets = Enum.ScreenInsets.None end)  -- เต็มจอจริง ทับรอยเว้า/แถบบนด้วย
+    pcall(function() Gui.ScreenInsets = Enum.ScreenInsets.None end)  -- true fullscreen, overriding the notch/top bar
     local SafeL, SafeR = 0, 0
     Gui.Parent = parent
     self.Gui = Gui
-    -- probe: ScreenGui แบบ inset ปกติ ไว้วัด offset ของพิกัดนิ้ว/เมาส์ให้ตรงกับ UI เต็มจอ
+    -- probe: a ScreenGui with the normal inset, used to measure the pointer offset so input matches the fullscreen UI
     self.ProbeGui = Create("ScreenGui", {Name = "GGDM_Probe", ResetOnSpawn = false, IgnoreGuiInset = false, DisplayOrder = -1})
     ProbeFrame = Create("Frame", {Size = UDim2.fromOffset(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Parent = self.ProbeGui})
     self.ProbeGui.Parent = parent
@@ -878,7 +1034,7 @@ function GGDM:CreateWindow(cfg)
     local TopRoot = Scaled("Overlay", 40)
     self.TopRoot = TopRoot
 
-    -- (พื้นหลังแบบ modal: ไม่มีเส้น grid/วงแหวนแล้ว เหลือแค่ฉากมืดโปร่ง + blur + แสงฟุ้งเบา ๆ)
+    -- (modal-style backdrop: no grid lines/rings, just a translucent dark scene + blur + soft glows)
     self.RingScale = Create("UIScale")
 
     --================ Panel (left) ================--
@@ -1028,15 +1184,20 @@ function GGDM:CreateWindow(cfg)
     end
     --================ Music controls (bottom right) ================--
     local M = self.Music
-    local TrackL
+    local TrackL, TitleL
     if M then
         local Ctl = Create("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0),
-            Size = UDim2.fromOffset(378, 32), BackgroundTransparency = 1, Parent = BottomBar},
+            Size = UDim2.fromOffset(416, 32), BackgroundTransparency = 1, Parent = BottomBar},
             {Create("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
                 SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Right,
                 VerticalAlignment = Enum.VerticalAlignment.Center})})
-        TrackL = Label({Text = "", Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText, TextXAlignment = RIGHT,
-            Size = UDim2.fromOffset(122, 32), LayoutOrder = 1, Parent = Ctl})
+        local Info = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
+            Size = UDim2.fromOffset(132, 32), LayoutOrder = 1, Parent = Ctl})
+        TitleL = Label({Text = "", NoTr = true, Font = Fonts.Medium, TextSize = 11, TextXAlignment = RIGHT, TextTruncate = TRUNC,
+            Position = UDim2.fromOffset(0, 3), Size = UDim2.new(1, 0, 0, 14), Parent = Info})
+        TrackL = Label({Text = "", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText, TextXAlignment = RIGHT,
+            TextTruncate = TRUNC, Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 12), Parent = Info})
+        Info.MouseButton1Click:Connect(function() self:ToggleMusicLibrary() end)
         local function Tri(parent, dir, x, y, w, h, color)
             local rows = math.max(2, math.floor(h))
             for r = 0, rows - 1 do
@@ -1070,6 +1231,13 @@ function GGDM:CreateWindow(cfg)
         StopK.MouseButton1Click:Connect(function() M:Stop() end)
         NextK.MouseButton1Click:Connect(function() M:Next() end)
 
+        local ListK, ListI = IconKey(7)
+        for r = 0, 2 do
+            Rect(ListI, 0, 2 + r * 4, 2, 2, Theme.Accent2)
+            Rect(ListI, 4, 2 + r * 4, 10, 2, Theme.Text)
+        end
+        ListK.MouseButton1Click:Connect(function() self:ToggleMusicLibrary() end)
+
         local Vol = Create("TextButton", {Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(78, 30),
             BackgroundTransparency = 1, LayoutOrder = 6, Parent = Ctl})
         local VT = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5),
@@ -1096,9 +1264,17 @@ function GGDM:CreateWindow(cfg)
             local sd = M.Sound
             local tpos = (M.State ~= "stopped") and math.floor(sd.TimePosition) or 0
             local label = string.format("%02d/%02d  %d:%02d", M.Index or 0, #M.Tracks, math.floor(tpos / 60), tpos % 60)
-            if M.State == "paused" then label = "PAUSED " .. label elseif M.State == "stopped" then label = "STOPPED" end
+            if M.State == "paused" then label = Tr("PAUSED") .. " " .. label elseif M.State == "stopped" then label = Tr("STOPPED") end
             TrackL.Text = label
+            TitleL.Text = (M.Index and M.State ~= "stopped") and M:GetTitle(M.Index) or ""
         end)
+    end
+
+    if M then
+        self._MusicSR = 0
+        self.MusicPopup = self:_BuildMusicPanel(Root, {Popup = true, ZIndex = 26, AnchorPoint = Vector2.new(1, 1),
+            Position = self:_MusicPos(0), Size = UDim2.new(1, -28, 1, -(TOP + BOT + 24)), Hidden = true})
+        Create("UISizeConstraint", {MaxSize = Vector2.new(380, 470), MinSize = Vector2.new(260, 300), Parent = self.MusicPopup})
     end
 
     --================ Carousel (right) ================--
@@ -1264,9 +1440,13 @@ function GGDM:CreateWindow(cfg)
             PanelWrap.Position = UDim2.fromOffset(self.PanelX, self.PanelY)
         end
         Carousel.Position = UDim2.new(1, -sr, 0, TOP + 10)
+        if self.MusicPopup then
+            self._MusicSR = sr
+            if self.MusicOpen then self.MusicPopup.Position = self:_MusicPos(0) end
+        end
         TopPad.PaddingLeft, TopPad.PaddingRight = UDim.new(0, sl), UDim.new(0, sr)
         BotPad.PaddingLeft, BotPad.PaddingRight = UDim.new(0, sl), UDim.new(0, sr)
-        for _, bar in ipairs({TopBar, BottomBar}) do   -- เส้นขอบเต็มความกว้างให้ยังชนขอบจอ
+        for _, bar in ipairs({TopBar, BottomBar}) do   -- full-width border lines so they still touch the screen edges
             for _, c in ipairs(bar:GetChildren()) do
                 if c:IsA("Frame") and c.Size.X.Scale == 1 and c.Size.Y.Scale == 0 and c.Size.Y.Offset <= 2 then
                     c.Position = UDim2.new(0, -sl, c.Position.Y.Scale, c.Position.Y.Offset)
@@ -1287,7 +1467,7 @@ function GGDM:CreateWindow(cfg)
     --================ Input ================--
 
     --================ Per-frame ================--
-    local beatCount, beatAvg, beatCool, level = 0, 0, 0, 0   -- beat มาจากเพลงจริงเท่านั้น (BeatSound)
+    local beatCount, beatAvg, beatCool, level = 0, 0, 0, 0   -- beats come only from real music (BeatSound)
     local fpsAcc, fpsFrames = 0, 0
     local lastSel
     local launchS = 1
@@ -1390,11 +1570,11 @@ function GGDM:CreateWindow(cfg)
         for _, fn in ipairs(self.Steppers) do fn(dt) end
     end)
 
-    --================ Loader (preload assets ก่อนเปิด UI) ================--
+    --================ Loader (preload assets before opening the UI) ================--
     self.Loading = true
     self.Launcher.Visible = false
-    self.StarLayer.Visible = true   -- อุ่นเครื่อง: ให้ฉากหลังถูกเรนเดอร์ตอนโหลด (โปร่งใสอยู่) กันกระตุกตอนเปิดครั้งแรก
-    -- หน้าโหลดเป็น CanvasGroup ทั้งหมด: เฟดออกพร้อมกันทั้งเส้นขอบ/พื้นหลัง แล้วค่อยเปิดหน้าต่าง
+    self.StarLayer.Visible = true   -- warm-up: render the backdrop during loading (still transparent) to avoid a first-open hitch
+    -- the loader is one CanvasGroup: it fades out as a whole (border/background), then the window opens
     local LoaderRoot = Create("CanvasGroup", {Position = UDim2.fromOffset(-100, -100), Size = UDim2.new(1, 200, 1, 200),
         BackgroundColor3 = Theme.White, BackgroundTransparency = 0.12, BorderSizePixel = 0, GroupTransparency = 1,
         ZIndex = 500, Active = true, Parent = Gui}, {Grad({Theme.Backdrop, Theme.Nebula, Theme.Backdrop}, 120)})
@@ -1435,7 +1615,7 @@ function GGDM:CreateWindow(cfg)
         Glow2.Position = UDim2.fromScale(0.72 + math.cos(t * 0.35) * 0.04, 0.68 + math.sin(t * 0.3) * 0.04)
     end)
     function self:_LoaderSet(n, total)
-        LoaderCount.Text = "LOADING ASSETS  " .. n .. "/" .. total
+        LoaderCount.Text = Tr("LOADING ASSETS") .. "  " .. n .. "/" .. total
         Tween(LFill, 0.2, {Size = UDim2.fromScale(total > 0 and math.min(n / total, 1) or 1, 1)}, QUAD)
     end
 
@@ -1447,7 +1627,7 @@ function GGDM:CreateWindow(cfg)
             task.wait(0.3)
             Tween(LoaderScale, 0.35, {Scale = 1.04}, QUAD)
             Tween(LoaderRoot, 0.35, {GroupTransparency = 1}, QUAD)
-            task.wait(0.4)                       -- รอให้หน้าโหลดหายหมดก่อนค่อยเปิดหน้าต่าง กันเส้นขอบทะลุ
+            task.wait(0.4)                       -- wait for the loader to fully disappear before opening the window, so no border pokes through
             loaderConn:Disconnect()
             LoaderRoot:Destroy()
             if self.Destroyed then return end
@@ -1466,7 +1646,7 @@ function Win:_BuildStardust(count)
     local layer = self.StarLayer
     local rng = Random.new()
 
-    -- vignette ขอบจอ (ให้ดูเป็นฉาก modal มีมิติ)
+    -- screen-edge vignettes (gives the modal scene some depth)
     local vign = {}
     for _, d in ipairs({
         {UDim2.new(1, 0, 0.38, 0), UDim2.fromScale(0, 0), Vector2.zero, 90, true},
@@ -1480,7 +1660,7 @@ function Win:_BuildStardust(count)
         vign[#vign + 1] = f
     end
 
-    -- แสงฟุ้ง (aurora) เคลื่อนที่ + พองตามเสียงเพลง
+    -- moving aurora glows that swell with the music
     local blobs = {}
     for i, d in ipairs({{Theme.Accent, 0.22, 0.32, 760}, {Theme.Accent2, 0.82, 0.72, 660}, {Theme.AccentDark, 0.62, 0.12, 560}, {Theme.Accent, 0.1, 0.9, 520}}) do
         local b = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(d[2], d[3]),
@@ -1489,7 +1669,7 @@ function Win:_BuildStardust(count)
         blobs[i] = {f = b, x = d[2], y = d[3], ph = i * 2.1, size = d[4]}
     end
 
-    -- สเปกตรัมริมล่างจอ ขยับตามเพลง
+    -- spectrum along the bottom edge, moves with the music
     local N = 56
     local Spec = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -100),
         Size = UDim2.new(1, 0, 0, 280), BackgroundTransparency = 1, Parent = layer})
@@ -1521,7 +1701,7 @@ function Win:_BuildStardust(count)
         stars[i] = {f = dot, parts = parts, sparkle = sparkle, x = rng:NextNumber(), y = rng:NextNumber(),
             depth = depth, phase = rng:NextNumber(0, math.pi * 2), speed = rng:NextNumber(0.8, 2.8)}
     end
-    -- ฝุ่นนุ่ม ๆ (dust motes) ลอยขึ้นช้า ๆ แกว่งซ้ายขวา เรืองตามเสียงเพลง
+    -- soft dust motes float slowly upward, swaying side to side and glowing with the music
     local dust = {}
     local dcols = {Theme.AccentLight, Theme.Accent2, Theme.White, Theme.Accent}
     for i = 1, math.floor(count * 0.4) do
@@ -1671,6 +1851,7 @@ function Win:SetOpen(state)
         if self.Blur then Tween(self.Blur, 0.35, {Size = 0}) end
         if self.CC then Tween(self.CC, 0.4, {Brightness = 0, Saturation = 0, Contrast = 0}) end
         if self.Music then self.Music:SetAudible(false) end
+        self:ToggleMusicLibrary(false)
         self:_SetMuffle(false)
         task.delay(0.45, function()
             if self._anim == id and not self.Destroyed then
@@ -1684,70 +1865,288 @@ function Win:Toggle() self:SetOpen(not self.Opened) end
 
 --==================== Background music ====================--
 function Win:_BuildMusic(cfg)
-    local tracks = cfg.MusicTracks or GGDM.MusicTracks
-    if not tracks or #tracks == 0 then return end
-    local M = {Tracks = tracks, Volume = math.clamp(cfg.MusicVolume or 0.8, 0, 1), State = "stopped",
-        History = {}, Order = {}, Pos = 0, Fails = 0, Token = 0}
-    M.Audible = false   -- เล่นต่อเงียบ ๆ ตอนปิดหน้าต่าง ดังเฉพาะตอนเปิด
+    local win = self
+    local M = {Tracks = {}, Volume = math.clamp(cfg.MusicVolume or 0.8, 0, 1), State = "stopped",
+        History = {}, Order = {}, Pos = 0, Fails = 0, Token = 0, Version = 0, Listeners = {}, Removed = {},
+        Shuffle = cfg.MusicShuffle ~= false, Loop = "all"}
+    M.Audible = false   -- keeps playing silently while the window is closed; audible only while it is open
     M.Sound = Create("Sound", {Name = "GGDM_Music", Volume = 0, Looped = false, Parent = SoundService})
-    local function Reshuffle(avoid)
-        local o = {}
-        for i = 1, #tracks do o[i] = i end
-        for i = #o, 2, -1 do local j = math.random(i); o[i], o[j] = o[j], o[i] end
-        if avoid and o[1] == avoid and #o > 1 then o[1], o[#o] = o[#o], o[1] end
-        M.Order, M.Pos = o, 0
+
+    --------- saved state (custom tracks, removed defaults, shuffle/loop) ---------
+    local saved
+    if self.RememberMusic and FS.Supported() then
+        local raw = FS.Read(self.ConfigFolder .. "/_music.json")
+        if raw then
+            local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
+            if ok and type(d) == "table" then saved = d end
+        end
     end
-    Reshuffle()
+    if saved then
+        for _, k in ipairs(type(saved.Removed) == "table" and saved.Removed or {}) do M.Removed[tostring(k)] = true end
+        if cfg.MusicShuffle == nil and type(saved.Shuffle) == "boolean" then M.Shuffle = saved.Shuffle end
+        if saved.Loop == "all" or saved.Loop == "one" or saved.Loop == "off" then M.Loop = saved.Loop end
+    end
+
+    --------- events ---------
+    function M:_Fire()
+        for _, fn in ipairs(self.Listeners) do task.spawn(pcall, fn, self) end
+    end
+    -- M:OnChanged(function(M) ... end): track / state / list / mode changes. Returns {Disconnect = fn}
+    function M:OnChanged(fn)
+        table.insert(self.Listeners, fn)
+        return {Disconnect = function()
+            for i, f in ipairs(self.Listeners) do if f == fn then table.remove(self.Listeners, i) break end end
+        end}
+    end
+
+    --------- order (shuffle bag / sequential) ---------
+    function M:_Rebuild()
+        local n = #self.Tracks
+        local o = {}
+        for i = 1, n do o[i] = i end
+        if self.Shuffle then
+            for i = n, 2, -1 do local j = math.random(i); o[i], o[j] = o[j], o[i] end
+            if self.Index then
+                for k = 1, n do if o[k] == self.Index then o[k], o[1] = o[1], o[k] break end end
+                self.Pos = 1
+            else
+                self.Pos = 0
+            end
+        else
+            self.Pos = self.Index or 0
+        end
+        self.Order = o
+    end
+    function M:_NewCycle()
+        self:_Rebuild()
+        if self.Shuffle and #self.Order > 1 and self.Order[1] == self.Index then
+            self.Order[1], self.Order[#self.Order] = self.Order[#self.Order], self.Order[1]
+        end
+        self.Pos = 0
+    end
+
+    --------- persistence ---------
+    function M:_Save()
+        if not win.RememberMusic or not FS.Supported() then return end
+        self._saveTok = (self._saveTok or 0) + 1
+        local tok = self._saveTok
+        task.delay(0.5, function()
+            if tok ~= self._saveTok or win.Destroyed then return end
+            local custom, removed = {}, {}
+            for _, e in ipairs(self.Tracks) do
+                if e.Custom then custom[#custom + 1] = {Src = e.Src, Title = e.Title, Artist = e.Artist} end
+            end
+            for k in pairs(self.Removed) do removed[#removed + 1] = k end
+            FS.MakeFolder(win.ConfigFolder)
+            FS.Write(win.ConfigFolder .. "/_music.json", HttpService:JSONEncode({
+                Custom = custom, Removed = removed, Shuffle = self.Shuffle, Loop = self.Loop}))
+        end)
+    end
+
+    --------- library ---------
+    function M:GetTitle(i)
+        local e = self.Tracks[i]
+        return e and (e.Title or Tr("Track %d", i)) or ""
+    end
+    function M:GetArtist(i)
+        local e = self.Tracks[i]
+        return e and e.Artist or nil
+    end
+    function M:GetCurrent() return self.Tracks[self.Index], self.Index end
+    function M:GetTracks() return self.Tracks end
+
+    local function Has(key)
+        for _, e in ipairs(M.Tracks) do if e.Key == key then return true end end
+        return false
+    end
+    -- M:AddTrack(src, title, artist, onDone)  src: asset id / "rbxassetid://.." / roblox.com link / raw audio link
+    --   or a table {Id = .., Title = .., Artist = ..}.  onDone(ok, reason, entry) is called when it is finished (links are async)
+    function M:AddTrack(src, title, artist, onDone, flags)
+        flags = flags or {}
+        local function done(ok, reason, e)
+            if onDone then task.spawn(pcall, onDone, ok, reason, e) end
+        end
+        local source = src
+        if type(src) == "table" then
+            title, artist = src.Title or title, src.Artist or artist
+            source = src.Id or src.Url or src.Src
+        end
+        local kind, v = ParseAudio(source)
+        if not kind then return done(false, "Invalid asset id or link") end
+        if flags.Default and self.Removed[v] then return done(false, "Already in the library") end
+        if Has(v) then return done(false, "Already in the library") end
+        if not flags.Default then self.Removed[v] = nil end
+        if kind == "url" and not title then
+            title = v:match("([^/?#]+)$")
+            title = title and title:gsub("%.%w+$", ""):gsub("%%20", " ") or nil
+        end
+        local function finish(sound)
+            if Has(v) then return done(false, "Already in the library") end
+            local e = {Key = v, Id = kind == "id" and v or nil, Src = v, Sound = sound, Title = title, Artist = artist,
+                Custom = not flags.Default}
+            table.insert(self.Tracks, e)
+            self.Version = self.Version + 1
+            self:_Rebuild()
+            if e.Id and (not e.Title or not e.Artist) then
+                self._metaN = (self._metaN or 0) + 1
+                task.delay(0.6 + 0.25 * self._metaN, function()
+                    if win.Destroyed then return end
+                    AssetInfo(e.Id, function(info)
+                        if info and not win.Destroyed then
+                            e.Title = e.Title or info.Name
+                            e.Artist = e.Artist or info.Artist
+                            self.Version = self.Version + 1
+                            self:_Fire()
+                            if e.Custom then self:_Save() end
+                        end
+                    end)
+                end)
+            end
+            if not flags.Default and not flags.NoSave then self:_Save() end
+            self:_Fire()
+            done(true, nil, e)
+        end
+        if kind == "id" then
+            finish("rbxassetid://" .. v)
+        else
+            GGDM.ResolveAudio(v, function(a)
+                if a then finish(a) else done(false, "Could not load audio from that link") end
+            end)
+        end
+    end
+
+    function M:RemoveTrack(i)
+        local e = self.Tracks[i]
+        if not e then return false end
+        local wasCur, playing = self.Index == i, self.State == "playing"
+        if not e.Custom then self.Removed[e.Key] = true end
+        table.remove(self.Tracks, i)
+        local h = {}
+        for _, v in ipairs(self.History) do
+            if v ~= i then h[#h + 1] = v > i and v - 1 or v end
+        end
+        self.History = h
+        self.Version = self.Version + 1
+        if wasCur then
+            self.Token = self.Token + 1
+            pcall(function() self.Sound:Stop() end)
+            self.Sound.TimePosition = 0
+            self.State = "stopped"
+            self.Index = nil
+            self:_Rebuild()
+            if not self.Shuffle then self.Pos = i - 1 end
+            if playing and #self.Tracks > 0 then self:Next() end
+        else
+            if self.Index and self.Index > i then self.Index = self.Index - 1 end
+            self:_Rebuild()
+        end
+        self:_Save()
+        self:_Fire()
+        return true
+    end
+
+    --------- playback ---------
     function M:_Load(idx)
+        local e = self.Tracks[idx]
+        if not e then return end
         self.Index = idx
         self.Token = self.Token + 1
         local tok, s = self.Token, self.Sound
         pcall(function() s:Stop() end)
-        s.SoundId = "rbxassetid://" .. tracks[idx]
+        s.SoundId = e.Sound
         s.TimePosition = 0
         s:Play()
         self.State = "playing"
         self.LastAdvance = os.clock()
-        task.spawn(function()                      -- โหลดไม่ได้ -> ข้ามไปเพลงถัดไป
+        self:_Fire()
+        task.spawn(function()                      -- failed to load -> skip to the next track
             local t = 0
             while tok == self.Token and not s.IsLoaded and t < 8 do t = t + 0.1; task.wait(0.1) end
             if tok ~= self.Token then return end
             if not s.IsLoaded or s.TimeLength <= 0 then
                 self.Fails = self.Fails + 1
-                if self.Fails < #tracks then self:Next() else self.State = "stopped"; pcall(function() s:Stop() end) end
+                if self.Fails < #self.Tracks then self:Next() else self.State = "stopped"; pcall(function() s:Stop() end); self:_Fire() end
             else
                 self.Fails = 0
             end
         end)
     end
-    function M:Next()
+    -- auto = true when the previous track ended by itself (so "LOOP: ONE" / "LOOP: OFF" apply)
+    function M:Next(auto)
+        if #self.Tracks == 0 then return end
+        if auto and self.Loop == "one" and self.Index then self:_Load(self.Index); return end
         if self.Index then
             table.insert(self.History, self.Index)
             if #self.History > 50 then table.remove(self.History, 1) end
         end
         self.Pos = self.Pos + 1
-        if self.Pos > #self.Order then Reshuffle(self.Index); self.Pos = 1 end
+        if self.Pos > #self.Order then
+            if auto and self.Loop == "off" then
+                pcall(function() self.Sound:Stop() end)
+                self.State, self.Index, self.Pos = "stopped", nil, 0
+                self:_Fire()
+                return
+            end
+            self:_NewCycle()
+            self.Pos = 1
+        end
         self:_Load(self.Order[self.Pos])
     end
     function M:Prev()
         if self.Index and self.Sound.TimePosition > 3 then self.Sound.TimePosition = 0; return end
         local idx = table.remove(self.History)
-        if idx then self:_Load(idx) elseif self.Index then self.Sound.TimePosition = 0 end
+        if idx and self.Tracks[idx] then
+            if self.Shuffle then
+                for k, v in ipairs(self.Order) do if v == idx then self.Pos = k break end end
+            else
+                self.Pos = idx
+            end
+            self:_Load(idx)
+        elseif self.Index then
+            self.Sound.TimePosition = 0
+        end
+    end
+    function M:PlayTrack(i)
+        if not self.Tracks[i] then return end
+        if self.Index and self.Index ~= i then
+            table.insert(self.History, self.Index)
+            if #self.History > 50 then table.remove(self.History, 1) end
+        end
+        if self.Shuffle then
+            for k, v in ipairs(self.Order) do if v == i then self.Pos = k break end end
+        else
+            self.Pos = i
+        end
+        self:_Load(i)
     end
     function M:Play()
         if self.State == "playing" then return end
         if not self.Index then self:Next(); return end
         if self.State == "paused" then self.Sound:Resume() else self.Sound:Play() end
         self.State = "playing"
+        self:_Fire()
     end
-    function M:Pause() if self.State == "playing" then self.Sound:Pause(); self.State = "paused" end end
+    function M:Pause() if self.State == "playing" then self.Sound:Pause(); self.State = "paused"; self:_Fire() end end
     function M:Toggle() if self.State == "playing" then self:Pause() else self:Play() end end
     function M:Stop()
         if self.State == "stopped" then return end
         pcall(function() self.Sound:Stop() end)
         self.Sound.TimePosition = 0
         self.State = "stopped"
+        self:_Fire()
     end
+    function M:Seek(t)
+        local len = self.Sound.TimeLength or 0
+        if self.Index and len > 0 then self.Sound.TimePosition = math.clamp(t, 0, len) end
+    end
+    function M:GetPosition() return (self.State ~= "stopped") and (self.Sound.TimePosition or 0) or 0 end
+    function M:GetLength() return self.Index and (self.Sound.TimeLength or 0) or 0 end
+    function M:SetShuffle(on) self.Shuffle = on and true or false; self:_Rebuild(); self:_Save(); self:_Fire() end
+    -- mode: "all" (endless), "one" (repeat the track) or "off" (stop after the last track)
+    function M:SetLoop(mode)
+        if mode == "all" or mode == "one" or mode == "off" then self.Loop = mode; self:_Save(); self:_Fire() end
+    end
+    function M:CycleLoop() self:SetLoop(self.Loop == "all" and "one" or (self.Loop == "one" and "off" or "all")) end
     function M:SetVolume(v)
         self.Volume = math.clamp(v, 0, 1)
         Tween(self.Sound, 0.15, {Volume = self.Audible and self.Volume or 0}, QUAD)
@@ -1757,19 +2156,265 @@ function Win:_BuildMusic(cfg)
         Tween(self.Sound, on and 0.9 or 0.4, {Volume = self.Audible and self.Volume or 0}, QUAD)
     end
     function M:GetVolume() return self.Volume end
-    function M:Destroy() self.Token = self.Token + 1; pcall(function() self.Sound:Destroy() end) end
-    -- เล่นจบแล้วสุ่มเพลงต่อไปเรื่อย ๆ
+    function M:Destroy() self.Token = self.Token + 1; self.Listeners = {}; pcall(function() self.Sound:Destroy() end) end
+
+    --------- initial library: cfg.MusicTracks (ids or {Id, Title, Artist}) + saved custom tracks ---------
+    for _, t in ipairs(cfg.MusicTracks or GGDM.MusicTracks or {}) do M:AddTrack(t, nil, nil, nil, {Default = true}) end
+    if saved and type(saved.Custom) == "table" then
+        for _, t in ipairs(saved.Custom) do
+            if type(t) == "table" and t.Src then M:AddTrack(t.Src, t.Title, t.Artist, nil, {NoSave = true}) end
+        end
+    end
+
+    -- when a track ends, continue (shuffled / sequential, endlessly unless LOOP: OFF)
     self:_Step(function()
         local s = M.Sound
         if M.State == "playing" and s.IsLoaded and s.TimeLength > 0 and s.TimePosition >= s.TimeLength - 0.25
             and os.clock() - (M.LastAdvance or 0) > 2 then
-            M:Next()
+            M:Next(true)
         end
     end)
     self.Music = M
 end
 
---==================== Muffle game audio (เหมือนอยู่ใต้น้ำ) ====================--
+--==================== Music library panel ====================--
+-- popup position, dy = vertical offset used by the open/close animation
+function Win:_MusicPos(dy)
+    return UDim2.new(1, -(14 + (self._MusicSR or 0)), 1, -(self.BOT + 10) + dy)
+end
+
+function Win:ToggleMusicLibrary(state)
+    local P = self.MusicPopup
+    if not P then return end
+    if state == nil then state = not self.MusicOpen end
+    state = state and true or false
+    if state == (self.MusicOpen or false) then return end
+    self.MusicOpen = state
+    if state then
+        P.Position = self:_MusicPos(18)
+        P.GroupTransparency = 1
+        P.Visible = true
+        Tween(P, 0.4, {Position = self:_MusicPos(0), GroupTransparency = 0})
+        Sfx("Pop", 1.15)
+    else
+        Tween(P, 0.22, {Position = self:_MusicPos(14), GroupTransparency = 1}, QUINT, IN)
+        Sfx("Pop", 0.9)
+        task.delay(0.25, function()
+            if not self.MusicOpen and not self.Destroyed then P.Visible = false end
+        end)
+    end
+end
+
+-- Builds the library UI (now playing, seek bar, shuffle/loop, track list, add box). Used by the bottom-bar popup and by
+-- Container:AddMusicLibrary (o.Embedded).
+function Win:_BuildMusicPanel(parent, o)
+    local M = self.Music
+    o = o or {}
+    local embedded = o.Embedded == true
+    local Panel = Create(embedded and "Frame" or "CanvasGroup", {AnchorPoint = o.AnchorPoint or Vector2.zero,
+        Position = o.Position or UDim2.new(), Size = o.Size or UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Surface,
+        BackgroundTransparency = embedded and 1 or 0.02, BorderSizePixel = 0, Active = not embedded,
+        ZIndex = o.ZIndex or 1, Visible = not o.Hidden, ClipsDescendants = true, Parent = parent}, {Corner(12)})
+    if not embedded then
+        Stroke(Theme.Stroke, 1).Parent = Panel
+    end
+
+    -- header
+    Label({Text = "MUSIC LIBRARY", Font = Fonts.Title, TextSize = 13, TextTruncate = TRUNC,
+        Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -120, 0, 34), Parent = Panel})
+    local CountL = Label({Text = "", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText,
+        TextXAlignment = RIGHT, TextTruncate = TRUNC, Position = UDim2.new(1, embedded and -16 or -46, 0, 0),
+        AnchorPoint = Vector2.new(1, 0), Size = UDim2.fromOffset(90, 34), Parent = Panel})
+    if not embedded then
+        local Close = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 5), Size = UDim2.fromOffset(24, 24), Parent = Panel})
+        XIcon(Close, 10, Theme.SubText)
+        Close.MouseEnter:Connect(function() Sfx("Hover") end)
+        Close.MouseButton1Click:Connect(function() Sfx("Click"); self:ToggleMusicLibrary(false) end)
+    end
+    Create("Frame", {Position = UDim2.fromOffset(12, 34), Size = UDim2.new(1, -24, 0, 1), BackgroundColor3 = Theme.Stroke,
+        BorderSizePixel = 0, Parent = Panel})
+
+    -- now playing
+    local NowL = Label({Text = "", NoTr = true, Font = Fonts.Medium, TextSize = 14, TextTruncate = TRUNC,
+        Position = UDim2.fromOffset(16, 42), Size = UDim2.new(1, -32, 0, 18), Parent = Panel})
+    local ArtL = Label({Text = "", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText, TextTruncate = TRUNC,
+        Position = UDim2.fromOffset(16, 60), Size = UDim2.new(1, -32, 0, 14), Parent = Panel})
+    local PosL = Label({Text = "0:00", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText,
+        Position = UDim2.fromOffset(16, 80), Size = UDim2.fromOffset(34, 16), Parent = Panel})
+    local DurL = Label({Text = "0:00", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText,
+        TextXAlignment = RIGHT, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 80), Size = UDim2.fromOffset(34, 16), Parent = Panel})
+    local Seek = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(54, 76), Size = UDim2.new(1, -108, 0, 24), Parent = Panel})
+    local STrack = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5),
+        Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = Theme.Surface3, BorderSizePixel = 0, Parent = Seek}, {Round()})
+    local SFill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.White, BorderSizePixel = 0,
+        Parent = STrack}, {Round(), Grad({Theme.Accent, Theme.Accent2}, 0)})
+    local SKnob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5),
+        Size = UDim2.fromOffset(12, 12), BackgroundColor3 = Theme.White, BorderSizePixel = 0, ZIndex = 2, Parent = STrack}, {Round()})
+
+    local function Fmt(t) t = math.max(0, math.floor(t or 0)); return string.format("%d:%02d", t // 60, t % 60) end
+    local seeking, seekFrac = false, 0
+    Seek.MouseEnter:Connect(function() Sfx("Hover") end)
+    self:_BindDrag(Seek, nil, function(pos)
+        local w = STrack.AbsoluteSize.X
+        if w <= 0 then return end
+        seekFrac = math.clamp((pos.X - STrack.AbsolutePosition.X) / w, 0, 1)
+        SFill.Size, SKnob.Position = UDim2.fromScale(seekFrac, 1), UDim2.fromScale(seekFrac, 0.5)
+        PosL.Text = Fmt(seekFrac * M:GetLength())
+    end, function() seeking = true end, function()
+        seeking = false
+        local len = M:GetLength()
+        if len > 0 then M:Seek(seekFrac * len) end
+        Sfx("Tick", 1.1)
+    end)
+
+    -- shuffle / loop keys
+    local Modes = Create("Frame", {Position = UDim2.fromOffset(16, 106), Size = UDim2.new(1, -32, 0, 30),
+        BackgroundTransparency = 1, Parent = Panel}, {HList(8)})
+    local function ModeKey(order, text)
+        local Key, Face = KeyCap({Size = UDim2.new(0.5, -4, 1, 0), Face = Theme.Surface3, Depth = 3, Radius = 8,
+            LayoutOrder = order, Parent = Modes})
+        local L = Label({Text = text, Font = Fonts.Mono, TextSize = 10, TextXAlignment = CENTER, TextTruncate = TRUNC,
+            Position = UDim2.fromOffset(4, 0), Size = UDim2.new(1, -8, 1, 0), Parent = Face})
+        return Key, Face, L
+    end
+    local ShufK, ShufF, ShufL = ModeKey(1, "SHUFFLE")
+    local LoopK, LoopF, LoopL = ModeKey(2, "LOOP: ALL")
+    ShufK.MouseButton1Click:Connect(function() M:SetShuffle(not M.Shuffle) end)
+    LoopK.MouseButton1Click:Connect(function() M:CycleLoop() end)
+
+    -- track list
+    local List = Create("ScrollingFrame", {Position = UDim2.fromOffset(10, 144), Size = UDim2.new(1, -20, 1, -(144 + 52)),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = AUTO_Y, Parent = Panel}, {VList(3)})
+
+    -- add box
+    local AddRow = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -10),
+        Size = UDim2.new(1, -20, 0, 34), BackgroundTransparency = 1, Parent = Panel})
+    local BoxF = Create("Frame", {Size = UDim2.new(1, -74, 1, 0), BackgroundColor3 = Theme.Surface2, BorderSizePixel = 0,
+        ClipsDescendants = true, Parent = AddRow}, {Corner(8)})
+    local bst = Stroke(Theme.Stroke)
+    bst.Parent = BoxF
+    local Box = Create("TextBox", {BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0),
+        Text = "", PlaceholderText = "asset id or link...", PlaceholderColor3 = Theme.SubText, TextColor3 = Theme.Text,
+        Font = Fonts.Mono, TextSize = 11, ClearTextOnFocus = false, TextXAlignment = LEFT, TextTruncate = TRUNC, Parent = BoxF})
+    Box.Focused:Connect(function() Tween(bst, 0.25, {Color = Theme.Accent}); Sfx("Pop", 1.3) end)
+    Box:GetPropertyChangedSignal("Text"):Connect(function() if Box:IsFocused() then Sfx("Type") end end)
+    local AddK, AddF = KeyCap({Size = UDim2.fromOffset(66, 34), Position = UDim2.new(1, 0, 0, 0), AnchorPoint = Vector2.new(1, 0),
+        Face = Theme.Accent, Base = Theme.AccentDark, Depth = 3, Radius = 8, Parent = AddRow})
+    Label({Text = "ADD", Font = Fonts.Mono, TextSize = 11, TextXAlignment = CENTER, TextTruncate = TRUNC,
+        Position = UDim2.fromOffset(2, 0), Size = UDim2.new(1, -4, 1, 0), Parent = AddF})
+    local function Submit()
+        Tween(bst, 0.25, {Color = Theme.Stroke})
+        local txt = Box.Text
+        if txt:match("^%s*$") then return end
+        M:AddTrack(txt, nil, nil, function(ok, reason, e)
+            if ok then
+                Box.Text = ""
+                self:Notify({Title = "Music", Content = Tr("Added: %s", e.Title or e.Src), Type = "Success", Duration = 2.5})
+            else
+                self:Notify({Title = "Music", Content = reason, Type = "Error", Duration = 3})
+            end
+        end)
+    end
+    AddK.MouseButton1Click:Connect(Submit)
+    Box.FocusLost:Connect(function(enter) if enter then Submit() else Tween(bst, 0.25, {Color = Theme.Stroke}) end end)
+
+    -- rows
+    local rows, lastVer, lastLang = {}, -1, nil
+    local function Build()
+        for _, r in ipairs(rows) do r.Btn:Destroy() end
+        rows = {}
+        for i, e in ipairs(M.Tracks) do
+            local Btn = Create("TextButton", {Text = "", AutoButtonColor = false, Size = UDim2.new(1, -4, 0, 36),
+                BackgroundColor3 = Theme.Surface2, BackgroundTransparency = 0.35, BorderSizePixel = 0, ClipsDescendants = true,
+                LayoutOrder = i, Parent = List}, {Corner(8)})
+            local Notch = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5),
+                Size = UDim2.fromOffset(3, 18), BackgroundColor3 = Theme.Accent, BackgroundTransparency = 1, BorderSizePixel = 0,
+                Parent = Btn}, {Round()})
+            Label({Text = string.format("%02d", i), NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText,
+                Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(22, 36), Parent = Btn})
+            local T = Label({Text = M:GetTitle(i), NoTr = true, Font = Fonts.Medium, TextSize = 12, TextColor3 = Theme.SubText,
+                TextTruncate = TRUNC, Position = UDim2.fromOffset(36, 4), Size = UDim2.new(1, -78, 0, 16), Parent = Btn})
+            Label({Text = e.Artist or Tr("Unknown artist"), NoTr = true, Font = Fonts.Mono, TextSize = 9, TextColor3 = Theme.SubText,
+                TextTransparency = 0.25, TextTruncate = TRUNC, Position = UDim2.fromOffset(36, 20), Size = UDim2.new(1, -78, 0, 12),
+                Parent = Btn})
+            local Del = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(28, 28), Parent = Btn})
+            XIcon(Del, 8, Theme.SubText)
+            Btn.MouseEnter:Connect(function() Tween(Btn, 0.2, {BackgroundTransparency = 0.05}); Sfx("Hover") end)
+            Btn.MouseLeave:Connect(function() Tween(Btn, 0.2, {BackgroundTransparency = 0.35}) end)
+            Btn.InputBegan:Connect(function(inp) if IsPress(inp) then Ripple(Btn, inp.Position, Theme.Accent) end end)
+            Btn.MouseButton1Click:Connect(function() Sfx("Click", 1 + (i % 5) * 0.05); M:PlayTrack(i) end)
+            Del.MouseButton1Click:Connect(function() Sfx("Pop", 0.85); M:RemoveTrack(i) end)
+            rows[i] = {Btn = Btn, Notch = Notch, Title = T, On = false}
+        end
+        lastVer, lastLang = M.Version, GGDM.Lang
+    end
+
+    local lastIdx, lastShuf, lastLoop, lastState
+    local function Refresh(force)
+        if M.Version ~= lastVer or GGDM.Lang ~= lastLang then Build(); force = true end
+        local n = #M.Tracks
+        CountL.Text = Tr("%d tracks", n)
+        local e, idx = M:GetCurrent()
+        if force or idx ~= lastIdx or M.State ~= lastState then
+            lastIdx, lastState = idx, M.State
+            NowL.Text = (e and M.State ~= "stopped") and M:GetTitle(idx) or Tr("Nothing playing")
+            ArtL.Text = (e and M.State ~= "stopped") and (e.Artist or Tr("Unknown artist")) or Tr("NOW PLAYING")
+            for i, r in ipairs(rows) do
+                local on = (i == idx) and M.State ~= "stopped"
+                if r.On ~= on or force then
+                    r.On = on
+                    Tween(r.Notch, 0.25, {BackgroundTransparency = on and 0 or 1})
+                    Tween(r.Title, 0.2, {TextColor3 = on and Theme.Text or Theme.SubText})
+                end
+            end
+        end
+        if force or M.Shuffle ~= lastShuf then
+            lastShuf = M.Shuffle
+            Tween(ShufF, 0.25, {BackgroundColor3 = M.Shuffle and Theme.Accent or Theme.Surface3})
+            Tween(ShufL, 0.25, {TextColor3 = M.Shuffle and Theme.White or Theme.SubText})
+        end
+        if force or M.Loop ~= lastLoop then
+            lastLoop = M.Loop
+            LText(LoopL, M.Loop == "all" and "LOOP: ALL" or (M.Loop == "one" and "LOOP: ONE" or "LOOP: OFF"))
+            Tween(LoopF, 0.25, {BackgroundColor3 = M.Loop ~= "off" and Theme.Accent or Theme.Surface3})
+            Tween(LoopL, 0.25, {TextColor3 = M.Loop ~= "off" and Theme.White or Theme.SubText})
+        end
+    end
+    Build()
+    Refresh(true)
+
+    local acc = 0
+    self:_Step(function(dt)
+        if not Panel.Visible then return end
+        if not seeking then
+            local len = M:GetLength()
+            local f = len > 0 and math.clamp(M:GetPosition() / len, 0, 1) or 0
+            SFill.Size, SKnob.Position = UDim2.fromScale(f, 1), UDim2.fromScale(f, 0.5)
+            PosL.Text, DurL.Text = Fmt(M:GetPosition()), Fmt(len)
+        end
+        acc = acc + dt
+        if acc < 0.12 then return end
+        acc = 0
+        Refresh(false)
+    end)
+    return Panel
+end
+
+-- Adds the music library (now playing, seek, shuffle/loop, track list, add by asset id / link) to a tab
+function Container:AddMusicLibrary(cfg)
+    cfg = cfg or {}
+    local win = self.Window
+    if not win.Music then warn("[GGDM] music is disabled (cfg.Music = false)"); return nil end
+    local Card, Outer = self:_Card(cfg.Height or 400, false, "Music Library", cfg.Tooltip)
+    win:_BuildMusicPanel(Card, {Embedded = true})
+    return {Type = "MusicLibrary", SetVisible = function(_, v) Outer.Visible = v and true or false end}
+end
+
+--==================== Muffle game audio (as if underwater) ====================--
 function Win:SetMuffle(on)
     self.Muffle = on and true or false
     self:_SetMuffle(self.Muffle and self.Opened, true)
@@ -1791,7 +2436,7 @@ function Win:_SetMuffle(on, force)
     self._duckTok = (self._duckTok or 0) + 1
     local tok = self._duckTok
     if on then
-        -- ทำหลังแอนิเมชันเปิดเริ่มแล้ว และแบ่งทำทีละก้อนข้ามเฟรม กันกระตุกตอนเปิด UI
+        -- runs after the open animation has started, in chunks across frames, to avoid hitching on open
         task.spawn(function()
             task.wait(0.5)
             if tok ~= self._duckTok then return end
@@ -1838,14 +2483,15 @@ function Win:_Preload(done)
     for _, d in pairs(GGDM.Sounds) do
         if type(d.Id) == "string" and string.sub(d.Id, 1, 11) == "rbxassetid:" then Add(d.Id) end
     end
-    if self.Music then Add("rbxassetid://" .. self.Music.Tracks[1]) end
+    local first = self.Music and self.Music.Tracks[1]
+    if first and string.sub(first.Sound, 1, 11) == "rbxassetid:" then Add(first.Sound) end
     local total, count, finished = #items, 0, false
     self:_LoaderSet(0, total)
     local function finish()
         if finished then return end
         finished = true
         for _, d in pairs(GGDM.Sounds) do
-            if d.Id and failed[d.Id] and d.Fallback then d.Bad = true end     -- โหลดไม่ได้ -> ใช้เสียงสังเคราะห์แทน
+            if d.Id and failed[d.Id] and d.Fallback then d.Bad = true end     -- failed to load -> use the synthesized sound instead
         end
         for _, s in ipairs(items) do pcall(function() s:Destroy() end) end
         done()
@@ -1858,12 +2504,12 @@ function Win:_Preload(done)
                 self:_LoaderSet(count, total)
             end)
         end)
-        -- รอโลโก้ (ถ้ามี) ไม่เกิน 6 วินาที
+        -- wait for the logo (if any), at most 6 seconds
         local t = 0
         while self.Logo_Pending and t < 6 and not self.Destroyed do t = t + 0.1; task.wait(0.1) end
         finish()
     end)
-    task.delay(12, finish)   -- กันค้าง: เกิน 12 วินาทีเปิดเลย
+    task.delay(12, finish)   -- safety: open anyway after 12 seconds
 end
 
 function Win:Destroy(instant)
@@ -1944,9 +2590,9 @@ function Win:Destroy(instant)
 end
 
 --==================== Tabs ====================--
--- AddTab("Home", "desc", icon)  หรือ  AddTab({Title = "Home", Description = "desc", Icon = 123456, IconTint = true})
--- Icon: asset id / "rbxassetid://..." / raw link https://... / พาธไฟล์  (ไม่ใส่ = แสดงตัวอักษรแรกเหมือนเดิม)
--- IconTint = true (ค่าเริ่มต้น) ย้อมสีไอคอนตามธีม เหมาะกับไอคอนขาว  ตั้ง false ถ้าอยากเก็บสีเดิมของรูป
+-- AddTab("Home", "desc", icon)  or  AddTab({Title = "Home", Description = "desc", Icon = 123456, IconTint = true})
+-- Icon: asset id / "rbxassetid://..." / raw link https://... / file path  (omitted = first letter, as before)
+-- IconTint = true (default) tints the icon with the theme, good for white icons; set false to keep the image colors
 function Win:AddTab(name, desc, icon)
     local iconTint = true
     if type(name) == "table" then
@@ -1986,7 +2632,7 @@ function Win:AddTab(name, desc, icon)
         GGDM.ResolveImage(src, function(img)
             if not BadgeImg.Parent then return end
             if img then BadgeImg.Image = img; BadgeImg.Visible, BadgeText.Visible = true, false
-            else BadgeImg.Visible, BadgeText.Visible = false, true end   -- โหลดไม่ได้ = กลับไปใช้ตัวอักษร
+            else BadgeImg.Visible, BadgeText.Visible = false, true end   -- failed to load = back to the letter
         end)
     end
     tab._SetIcon = SetIcon
@@ -2019,9 +2665,14 @@ function Win:AddTab(name, desc, icon)
     return tab
 end
 
-function Container:SetIcon(src)   -- tab:SetIcon(id/link) เปลี่ยนไอคอนทีหลัง, nil = กลับไปใช้ตัวอักษร
+function Container:SetIcon(src)   -- tab:SetIcon(id/link) changes the icon later, nil = back to the letter
     local t = self.Tab
     if t and t._SetIcon then t._SetIcon(src) end
+end
+
+function Win:_PageHeader(tab)
+    self.PageTitle.Text = Tr(tab.Name)
+    self.PageDesc.Text = tab.Desc ~= "" and ("// " .. Tr(tab.Desc)) or ""
 end
 
 function Win:SelectTab(tab)
@@ -2036,8 +2687,7 @@ function Win:SelectTab(tab)
     self._switch = (self._switch or 0) + 1
     local id = self._switch
 
-    self.PageTitle.Text = tab.Name
-    self.PageDesc.Text = tab.Desc ~= "" and ("// " .. tab.Desc) or ""
+    self:_PageHeader(tab)
     self.PageIndex.Text = string.format("%02d / %02d", idx, #self.Tabs)
     self.PageTitle.Position = UDim2.fromOffset(34, 22)
     self.PageTitle.TextTransparency = 1
@@ -2209,19 +2859,19 @@ function Container:AddLabel(text, cfg)
         Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -44, 1, 0), Parent = Card})
     local win, bound, interval, acc = self.Window, nil, 1, 0
     local api = {Type = "Label"}
-    function api:Set(v) lbl.Text = tostring(v) end
+    function api:Set(v) LText(lbl, v) end
     api.SetText = api.Set
-    function api:Get() return lbl.Text end
+    function api:Get() return LGet(lbl) end
     function api:SetColor(c) lbl.TextColor3 = c end
     function api:SetVisible(v) Outer.Visible = v and true or false end
-    function api:SetEnabled(v)   -- false = จางลง (เหมือนปิดใช้งาน)
+    function api:SetEnabled(v)   -- false = dimmed (looks disabled)
         lbl.TextTransparency = v and 0 or 0.6
         dot.BackgroundTransparency = v and 0 or 0.7
     end
-    -- ผูกฟังก์ชันให้ label อัปเดตข้อความเองทุก ๆ interval วินาที (ส่ง nil เพื่อยกเลิก)
+    -- bind a function so the label updates itself every `interval` seconds (pass nil to unbind)
     function api:Bind(fn, sec)
         bound, interval, acc = fn, sec or 1, interval
-        if fn then local ok, r = pcall(fn); if ok and r ~= nil then lbl.Text = tostring(r) end end
+        if fn then local ok, r = pcall(fn); if ok and r ~= nil then LText(lbl, r) end end
     end
     win:_Step(function(dt)
         if not bound then return end
@@ -2230,7 +2880,7 @@ function Container:AddLabel(text, cfg)
         acc = 0
         if not win.Root.Visible or not Outer.Visible then return end
         local ok, r = pcall(bound)
-        if ok and r ~= nil then lbl.Text = tostring(r) end
+        if ok and r ~= nil then LText(lbl, r) end
     end)
     if type(cfg.Update) == "function" then api:Bind(cfg.Update, cfg.Interval) end
     if cfg.Flag then GGDM.Flags[cfg.Flag] = {Type = "Label", Set = function(_, v) api:Set(v) end, Get = function() return api:Get() end} end
@@ -2247,10 +2897,10 @@ function Container:AddParagraph(cfg)
     local c = Label({Text = cfg.Content or "", TextSize = 12, TextColor3 = Theme.SubText, TextWrapped = true,
         RichText = cfg.RichText == true, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, LayoutOrder = 2, Parent = Inner})
     local api = {Type = "Paragraph"}
-    function api:Set(title, content) t.Text = title or t.Text; c.Text = content or c.Text end
-    function api:SetTitle(v) t.Text = tostring(v) end
-    function api:SetContent(v) c.Text = tostring(v) end
-    function api:Get() return t.Text, c.Text end
+    function api:Set(title, content) if title then LText(t, title) end; if content then LText(c, content) end end
+    function api:SetTitle(v) LText(t, v) end
+    function api:SetContent(v) LText(c, v) end
+    function api:Get() return LGet(t), LGet(c) end
     function api:SetVisible(v) Outer.Visible = v and true or false end
     return api
 end
@@ -2301,7 +2951,7 @@ function Container:AddButton(cfg)
     Key.InputBegan:Connect(function(i) if IsPress(i) then Ripple(Face, i.Position) end end)
     Key.MouseButton1Click:Connect(function() task.spawn(pcall, cb) end)
     self.Window:_Tooltip(Key, cfg.Tooltip)
-    return {SetTitle = function(_, v) TitleL.Text = v end}
+    return {SetTitle = function(_, v) LText(TitleL, v) end}
 end
 
 function Container:AddButtonRow(cfg)
@@ -2392,7 +3042,7 @@ function Container:AddCheckbox(cfg)
         Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.White, BorderSizePixel = 0, Parent = Box},
         {Corner(8), Grad({Theme.Accent2, Theme.Accent}, 45)})
     local FillScale = Create("UIScale", {Scale = 0, Parent = Fill})
-    -- เครื่องหมายถูก: แท่งสั้น + แท่งยาว คำนวณจากจุด (7.2,13.6)->(11.2,17.4)->(19,9) ในกล่อง 26px
+    -- check mark: a short stroke + a long stroke computed from points (7.2,13.6)->(11.2,17.4)->(19,9) in a 26px box
     local Check = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 2, Parent = Fill})
     local CheckScale = Create("UIScale", {Scale = 0, Parent = Check})
     local function Bar(cx, cy, len, ang)
@@ -2487,7 +3137,7 @@ function Container:AddSlider(cfg)
         ZIndex = 4, Parent = Track}, {Corner(4)})
     Stroke(Theme.Accent, 2).Parent = Knob
     local KnobScale = Create("UIScale", {Parent = Knob})
-    -- ชั้นสำหรับบับเบิล: เป็นลูกตรงของ Card และ ZIndex สูงกว่าปุ่ม -/+ จึงไม่โดนบัง
+    -- layer for the bubble: a direct child of Card with a higher ZIndex than the -/+ buttons, so it is never covered
     local BubbleLayer = Create("Frame", {Position = UDim2.new(0, 16, 0, 64), Size = UDim2.new(1, -32, 0, 8),
         BackgroundTransparency = 1, ZIndex = 30, Parent = Card})
     local Bubble = Create("Frame", {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0, 0, 0, -14),
@@ -2690,7 +3340,7 @@ function Container:AddDropdown(cfg)
             Tween(r.Box, 0.2, {Color = on and Theme.Accent2 or Theme.SubText})
             Tween(r.Txt, 0.2, {TextColor3 = on and Theme.Text or Theme.SubText})
         end
-        ValueLbl.Text = Display()
+        LText(ValueLbl, Display())
     end
     local function ListHeight()
         local n = 0
@@ -2778,6 +3428,33 @@ function Container:AddDropdown(cfg)
     }, "Dropdown")
 end
 
+-- Dropdown listing every available language; switching it calls Window:SetLanguage
+function Container:AddLanguagePicker(cfg)
+    cfg = cfg or {}
+    local win = self.Window
+    local names, byName = {}, {}
+    for _, code in ipairs(GGDM.LocaleOrder) do
+        local n = GGDM.LocaleNames[code] or code
+        names[#names + 1] = n
+        byName[n] = code
+    end
+    local dd
+    dd = self:AddDropdown({Title = cfg.Title or "Language", Description = cfg.Description, Options = names,
+        Default = GGDM.LocaleNames[GGDM.Lang] or GGDM.Lang, Tooltip = cfg.Tooltip, Flag = cfg.Flag, Search = false,
+        Callback = function(n)
+            local c = byName[n]
+            if c and c ~= GGDM.Lang then
+                win:SetLanguage(c)
+                if cfg.Callback then task.spawn(pcall, cfg.Callback, c) end
+            end
+        end})
+    win:OnLanguageChanged(function(code)
+        local n = GGDM.LocaleNames[code] or code
+        if dd.Get(dd) ~= n then dd:Set(n) end
+    end)
+    return dd
+end
+
 function Container:AddTextbox(cfg)
     cfg = cfg or {}
     local cb = cfg.Callback or function() end
@@ -2843,7 +3520,7 @@ function Container:AddKeybind(cfg)
     Resize(key.Name)
     Key.MouseButton1Click:Connect(function()
         listening = not listening
-        KeyLbl.Text = listening and "PRESS" or key.Name
+        KeyLbl.Text = listening and Tr("PRESS") or key.Name
         KeyLbl.TextTransparency = 0
         Resize(KeyLbl.Text)
     end)
@@ -3021,8 +3698,8 @@ function Container:AddCode(cfg)
         local clip = setclipboard or toclipboard
         if clip then
             pcall(clip, code)
-            CopyLbl.Text = "DONE"
-            task.delay(1.2, function() CopyLbl.Text = "COPY" end)
+            CopyLbl.Text = Tr("DONE")
+            task.delay(1.2, function() CopyLbl.Text = Tr("COPY") end)
         else
             self.Window:Notify({Title = "Clipboard", Content = "Executor does not support setclipboard", Type = "Error"})
         end
@@ -3060,7 +3737,7 @@ function Win:Notify(cfg)
     local kind = cfg.Type or "Info"
     local col = ({Info = Theme.Accent, Success = Theme.Success, Warning = Theme.Warning, Error = Theme.Error})[kind] or Theme.Accent
     local glyph = ({Info = "i", Success = "+", Warning = "!", Error = "x"})[kind] or "i"
-    local title, content, duration = cfg.Title or "GGDM", cfg.Content or "", cfg.Duration or 4
+    local title, content, duration = Tr(cfg.Title or "GGDM"), Tr(cfg.Content or ""), cfg.Duration or 4
     local textH = TextService:GetTextSize(content, 12, Fonts.Body, Vector2.new(300 - 70, 1000)).Y
     local h = math.max(66, 32 + textH + 22)
     Sfx(kind == "Error" and "Error" or "Notify", kind == "Warning" and 0.92 or 1)
@@ -3114,7 +3791,7 @@ function Win:Dialog(cfg)
     if self.Destroyed then return end
     cfg = cfg or {}
     local DW = 360
-    local content = cfg.Content or ""
+    local content = Tr(cfg.Content or "")
     local hasInput = cfg.Input ~= nil
     local inputCfg = type(cfg.Input) == "table" and cfg.Input or {}
     local textH = TextService:GetTextSize(content, 13, Fonts.Body, Vector2.new(DW - 36, 1000)).Y
@@ -3239,7 +3916,7 @@ function Win:SaveConfig(name)
     FS.MakeFolder(self.ConfigFolder)
     local ok = FS.Write(self.ConfigFolder .. "/" .. name .. ".json", HttpService:JSONEncode(data))
     local note = (ok and not FS.Supported()) and " (memory only: executor has no writefile)" or ""
-    self:Notify({Title = "Config", Content = ok and ("Saved: " .. name .. note) or "Save failed", Type = ok and "Success" or "Error"})
+    self:Notify({Title = "Config", Content = ok and (Tr("Saved: %s", name) .. note) or "Save failed", Type = ok and "Success" or "Error"})
     return ok
 end
 
@@ -3247,7 +3924,7 @@ function Win:LoadConfig(name, silent)
     name = (name and name ~= "") and name or "default"
     local raw = FS.Read(self.ConfigFolder .. "/" .. name .. ".json")
     if not raw then
-        if not silent then self:Notify({Title = "Config", Content = "Config not found: " .. name, Type = "Error"}) end
+        if not silent then self:Notify({Title = "Config", Content = Tr("Config not found: %s", name), Type = "Error"}) end
         return false
     end
     local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
@@ -3259,7 +3936,7 @@ function Win:LoadConfig(name, silent)
         local api = GGDM.Flags[flag]
         if api then pcall(api.Set, api, Decode(val)) end
     end
-    if not silent then self:Notify({Title = "Config", Content = "Loaded: " .. name, Type = "Success"}) end
+    if not silent then self:Notify({Title = "Config", Content = Tr("Loaded: %s", name), Type = "Success"}) end
     return true
 end
 
@@ -3274,8 +3951,68 @@ end
 
 function Win:SetVolume(v) GGDM.Volume = math.clamp(v, 0, 1) end
 function Win:SetMuted(v) GGDM.Muted = v and true or false end
--- ผูก Sound ที่กำลังเล่นเพลงอยู่ เพื่อให้ beat/visualizer ขยับตามเพลงจริง (ไม่ผูก = นิ่ง)
+-- bind the Sound that is playing music so the beat/visualizer follows the real music (unbound = idle)
 function Win:SetBeatSource(sound) self.BeatSound = sound end
+
+--==================== Language API ====================--
+function Win:_SaveLang()
+    if not self.RememberLanguage or not FS.Supported() then return end
+    FS.MakeFolder(self.ConfigFolder)
+    FS.Write(self.ConfigFolder .. "/_lang.json", HttpService:JSONEncode({Language = GGDM.Lang}))
+end
+
+-- Re-apply the active language to every text that was created from a translatable string.
+-- Texts that were changed by code afterwards (counters, user input...) are left alone.
+function Win:_Relocalize()
+    for _, d in ipairs(self.Gui:GetDescendants()) do
+        local k = d:GetAttribute("GGDM_L")
+        if k and d.Text == d:GetAttribute("GGDM_LT") then
+            local t = Tr(k)
+            d.Text = t
+            d:SetAttribute("GGDM_LT", t)
+        end
+        local ph = d:GetAttribute("GGDM_P")
+        if ph and d.PlaceholderText == d:GetAttribute("GGDM_PT") then
+            local t = Tr(ph)
+            d.PlaceholderText = t
+            d:SetAttribute("GGDM_PT", t)
+        end
+    end
+    if self.CurrentTab then self:_PageHeader(self.CurrentTab) end
+    if self._OnRelocalize then pcall(self._OnRelocalize) end
+end
+
+-- Window:SetLanguage("th")  codes: see GGDM.LocaleOrder / GGDM.LocaleNames ("pt-br" also resolves to "pt")
+function Win:SetLanguage(code)
+    local c = ResolveLocale(code)
+    if not c then warn("[GGDM] unknown language: " .. tostring(code)); return false end
+    if c == GGDM.Lang then return true end
+    GGDM.Lang = c
+    self:_Relocalize()
+    self:_SaveLang()
+    for _, fn in ipairs(self.LangListeners) do task.spawn(pcall, fn, c) end
+    return true
+end
+function Win:GetLanguage() return GGDM.Lang, GGDM.LocaleNames[GGDM.Lang] end
+function Win:GetLanguages()
+    local out = {}
+    for _, code in ipairs(GGDM.LocaleOrder) do out[#out + 1] = {Code = code, Name = GGDM.LocaleNames[code] or code} end
+    return out
+end
+-- Window:AddTranslation("th", {["Teleport"] = "วาร์ป"}, "ไทย")  adds your own strings (English text is the key)
+function Win:AddTranslation(code, map, displayName)
+    GGDM:AddLocale(code, map, displayName)
+    if ResolveLocale(code) == GGDM.Lang then self:_Relocalize() end
+end
+-- Window:OnLanguageChanged(function(code) ... end) for texts you update yourself; returns {Disconnect = fn}
+function Win:OnLanguageChanged(fn)
+    table.insert(self.LangListeners, fn)
+    return {Disconnect = function()
+        for i, f in ipairs(self.LangListeners) do if f == fn then table.remove(self.LangListeners, i) break end end
+    end}
+end
+-- Window:T("Saved: %s", name) translates (and formats) a string with the active language
+function Win:T(key, ...) return Tr(key, ...) end
 
 --==================== Theme / Logo API ====================--
 function Win:_SaveTheme()
@@ -3293,7 +4030,7 @@ function Win:_SaveTheme()
     end)
 end
 
--- เปลี่ยนธีมทั้งชุด: ชื่อ ("Ocean", "Rose", ...) หรือตารางสี  ดูชื่อทั้งหมดที่ GGDM.ThemeOrder
+-- switch the whole theme: a name ("Ocean", "Rose", ...) or a color table; see GGDM.ThemeOrder for all names
 function Win:SetTheme(spec)
     local pal, name
     if type(spec) == "string" then
@@ -3309,12 +4046,12 @@ function Win:SetTheme(spec)
     return true
 end
 
--- เปลี่ยนเฉพาะสี accent (พื้นหลัง/พื้นผิวคงเดิม)  accent2 ไม่ใส่ = คำนวณให้อัตโนมัติ
+-- change only the accent (background/surfaces unchanged); accent2 omitted = computed automatically
 function Win:SetAccent(color, accent2)
     if typeof(color) ~= "Color3" or self.Destroyed then return false end
     self.AccentColor, self.Accent2Color = color, accent2
     self._accPending = {color, accent2}
-    if self._accBusy then return true end      -- กันกระตุกตอนลากตัวเลือกสี: ย้อมสีไม่เกิน ~14 ครั้ง/วินาที
+    if self._accBusy then return true end      -- throttle while dragging the color picker: recolor at most ~14 times per second
     self._accBusy = true
     local function run()
         local p = self._accPending
@@ -3336,8 +4073,8 @@ function Win:GetTheme() return self.ThemeName, Theme end
 function GGDM:SetTheme(spec) local w = GGDM._LastWindow; return w and w:SetTheme(spec) or false end
 function GGDM:SetAccent(c, c2) local w = GGDM._LastWindow; return w and w:SetAccent(c, c2) or false end
 
--- โลโก้: asset id (123456 / "123456" / "rbxassetid://123456"), raw link ("https://.../logo.png") หรือพาธไฟล์ใน workspace
--- ส่ง nil/"" เพื่อกลับไปใช้ตัวอักษร
+-- Logo: asset id (123456 / "123456" / "rbxassetid://123456"), raw link ("https://.../logo.png") or a file path in the workspace
+-- pass nil/"" to go back to the letter
 function Win:SetLogo(src)
     self.LogoSrc = src
     local function show(img)
@@ -3357,5 +4094,189 @@ function Win:SetLogoText(text)
     self._LogoCookieText.Text = text
     self._LogoTopText.Text = string.sub(text, 1, 1)
 end
+
+--==================== Built-in translations ====================--
+-- Only the library's own texts are listed here (your own texts: Window:AddTranslation / cfg.Translations).
+-- Keys are the English strings used by the library.
+local LOCALES = {
+    {"th", "ไทย", {
+        ["search..."] = "ค้นหา...", ["filter..."] = "กรอง...", ["type here..."] = "พิมพ์ที่นี่...",
+        ["Shutdown"] = "ปิดระบบ", ["Destroy GGDM interface?"] = "ลบหน้าต่าง GGDM ทั้งหมดหรือไม่?",
+        ["Cancel"] = "ยกเลิก", ["Destroy"] = "ลบ", ["OK"] = "ตกลง",
+        ["PAUSED"] = "หยุดชั่วคราว", ["STOPPED"] = "หยุด",
+        ["SELECT  //  TAB"] = "เลือก  //  แท็บ", ["DRAG  /  SCROLL  /  TAP"] = "ลาก  /  เลื่อน  /  แตะ",
+        ["LOADING ASSETS"] = "กำลังโหลดทรัพยากร", ["ON"] = "เปิด", ["OFF"] = "ปิด",
+        ["COPY"] = "คัดลอก", ["DONE"] = "เสร็จ", ["PRESS"] = "กดปุ่ม",
+        ["Clipboard"] = "คลิปบอร์ด", ["Executor does not support setclipboard"] = "Executor ไม่รองรับ setclipboard",
+        ["Config"] = "คอนฟิก", ["Saved: %s"] = "บันทึกแล้ว: %s", ["Save failed"] = "บันทึกไม่สำเร็จ",
+        ["Config not found: %s"] = "ไม่พบคอนฟิก: %s", ["Load failed"] = "โหลดไม่สำเร็จ", ["Loaded: %s"] = "โหลดแล้ว: %s",
+        ["None"] = "ไม่มี", ["Language"] = "ภาษา", ["Music"] = "เพลง", ["MUSIC LIBRARY"] = "คลังเพลง",
+        ["NOW PLAYING"] = "กำลังเล่น", ["Nothing playing"] = "ไม่มีเพลงที่เล่นอยู่",
+        ["SHUFFLE"] = "สุ่ม", ["LOOP: ALL"] = "วนซ้ำ: ทั้งหมด", ["LOOP: ONE"] = "วนซ้ำ: เพลงเดียว", ["LOOP: OFF"] = "วนซ้ำ: ปิด",
+        ["ADD"] = "เพิ่ม", ["asset id or link..."] = "asset id หรือลิงก์...", ["%d tracks"] = "%d เพลง",
+        ["Added: %s"] = "เพิ่มแล้ว: %s", ["Already in the library"] = "มีอยู่ในคลังแล้ว",
+        ["Invalid asset id or link"] = "asset id หรือลิงก์ไม่ถูกต้อง",
+        ["Could not load audio from that link"] = "โหลดเสียงจากลิงก์นั้นไม่ได้",
+        ["Track %d"] = "เพลง %d", ["Unknown artist"] = "ไม่ทราบศิลปิน",
+    }},
+    {"es", "Español", {
+        ["search..."] = "buscar...", ["filter..."] = "filtrar...", ["type here..."] = "escribe aquí...",
+        ["Shutdown"] = "Apagar", ["Destroy GGDM interface?"] = "¿Destruir la interfaz de GGDM?",
+        ["Cancel"] = "Cancelar", ["Destroy"] = "Destruir", ["OK"] = "Aceptar",
+        ["PAUSED"] = "EN PAUSA", ["STOPPED"] = "DETENIDO",
+        ["SELECT  //  TAB"] = "SELECCIONAR  //  PESTAÑA", ["DRAG  /  SCROLL  /  TAP"] = "ARRASTRA  /  DESPLAZA  /  TOCA",
+        ["LOADING ASSETS"] = "CARGANDO RECURSOS", ["COPY"] = "COPIAR", ["DONE"] = "LISTO", ["PRESS"] = "PULSA",
+        ["Clipboard"] = "Portapapeles", ["Executor does not support setclipboard"] = "El ejecutor no admite setclipboard",
+        ["Config"] = "Configuración", ["Saved: %s"] = "Guardado: %s", ["Save failed"] = "Error al guardar",
+        ["Config not found: %s"] = "Configuración no encontrada: %s", ["Load failed"] = "Error al cargar", ["Loaded: %s"] = "Cargado: %s",
+        ["None"] = "Ninguno", ["Language"] = "Idioma", ["Music"] = "Música", ["MUSIC LIBRARY"] = "BIBLIOTECA MUSICAL",
+        ["NOW PLAYING"] = "REPRODUCIENDO", ["Nothing playing"] = "Nada en reproducción",
+        ["SHUFFLE"] = "ALEATORIO", ["LOOP: ALL"] = "BUCLE: TODO", ["LOOP: ONE"] = "BUCLE: UNA", ["LOOP: OFF"] = "BUCLE: NO",
+        ["ADD"] = "AÑADIR", ["asset id or link..."] = "id del recurso o enlace...", ["%d tracks"] = "%d pistas",
+        ["Added: %s"] = "Añadida: %s", ["Already in the library"] = "Ya está en la biblioteca",
+        ["Invalid asset id or link"] = "Id o enlace no válido",
+        ["Could not load audio from that link"] = "No se pudo cargar el audio de ese enlace",
+        ["Track %d"] = "Pista %d", ["Unknown artist"] = "Artista desconocido",
+    }},
+    {"pt", "Português", {
+        ["search..."] = "pesquisar...", ["filter..."] = "filtrar...", ["type here..."] = "digite aqui...",
+        ["Shutdown"] = "Desligar", ["Destroy GGDM interface?"] = "Destruir a interface do GGDM?",
+        ["Cancel"] = "Cancelar", ["Destroy"] = "Destruir", ["OK"] = "OK",
+        ["PAUSED"] = "PAUSADO", ["STOPPED"] = "PARADO",
+        ["SELECT  //  TAB"] = "SELECIONAR  //  ABA", ["DRAG  /  SCROLL  /  TAP"] = "ARRASTE  /  ROLE  /  TOQUE",
+        ["LOADING ASSETS"] = "CARREGANDO RECURSOS", ["COPY"] = "COPIAR", ["DONE"] = "PRONTO", ["PRESS"] = "PRESSIONE",
+        ["Clipboard"] = "Área de transferência", ["Executor does not support setclipboard"] = "O executor não suporta setclipboard",
+        ["Config"] = "Configuração", ["Saved: %s"] = "Salvo: %s", ["Save failed"] = "Falha ao salvar",
+        ["Config not found: %s"] = "Configuração não encontrada: %s", ["Load failed"] = "Falha ao carregar", ["Loaded: %s"] = "Carregado: %s",
+        ["None"] = "Nenhum", ["Language"] = "Idioma", ["Music"] = "Música", ["MUSIC LIBRARY"] = "BIBLIOTECA DE MÚSICAS",
+        ["NOW PLAYING"] = "TOCANDO AGORA", ["Nothing playing"] = "Nada tocando",
+        ["SHUFFLE"] = "ALEATÓRIO", ["LOOP: ALL"] = "REPETIR: TODAS", ["LOOP: ONE"] = "REPETIR: UMA", ["LOOP: OFF"] = "REPETIR: NÃO",
+        ["ADD"] = "ADICIONAR", ["asset id or link..."] = "id do asset ou link...", ["%d tracks"] = "%d faixas",
+        ["Added: %s"] = "Adicionada: %s", ["Already in the library"] = "Já está na biblioteca",
+        ["Invalid asset id or link"] = "Id ou link inválido",
+        ["Could not load audio from that link"] = "Não foi possível carregar o áudio desse link",
+        ["Track %d"] = "Faixa %d", ["Unknown artist"] = "Artista desconhecido",
+    }},
+    {"id", "Bahasa Indonesia", {
+        ["search..."] = "cari...", ["filter..."] = "saring...", ["type here..."] = "ketik di sini...",
+        ["Shutdown"] = "Matikan", ["Destroy GGDM interface?"] = "Hapus antarmuka GGDM?",
+        ["Cancel"] = "Batal", ["Destroy"] = "Hapus", ["OK"] = "OK",
+        ["PAUSED"] = "DIJEDA", ["STOPPED"] = "BERHENTI",
+        ["SELECT  //  TAB"] = "PILIH  //  TAB", ["DRAG  /  SCROLL  /  TAP"] = "SERET  /  GULIR  /  KETUK",
+        ["LOADING ASSETS"] = "MEMUAT ASET", ["COPY"] = "SALIN", ["DONE"] = "SELESAI", ["PRESS"] = "TEKAN",
+        ["Clipboard"] = "Papan klip", ["Executor does not support setclipboard"] = "Executor tidak mendukung setclipboard",
+        ["Config"] = "Konfigurasi", ["Saved: %s"] = "Tersimpan: %s", ["Save failed"] = "Gagal menyimpan",
+        ["Config not found: %s"] = "Konfigurasi tidak ditemukan: %s", ["Load failed"] = "Gagal memuat", ["Loaded: %s"] = "Dimuat: %s",
+        ["None"] = "Tidak ada", ["Language"] = "Bahasa", ["Music"] = "Musik", ["MUSIC LIBRARY"] = "PUSTAKA MUSIK",
+        ["NOW PLAYING"] = "SEDANG DIPUTAR", ["Nothing playing"] = "Tidak ada yang diputar",
+        ["SHUFFLE"] = "ACAK", ["LOOP: ALL"] = "ULANG: SEMUA", ["LOOP: ONE"] = "ULANG: SATU", ["LOOP: OFF"] = "ULANG: MATI",
+        ["ADD"] = "TAMBAH", ["asset id or link..."] = "id aset atau tautan...", ["%d tracks"] = "%d lagu",
+        ["Added: %s"] = "Ditambahkan: %s", ["Already in the library"] = "Sudah ada di pustaka",
+        ["Invalid asset id or link"] = "Id aset atau tautan tidak valid",
+        ["Could not load audio from that link"] = "Tidak dapat memuat audio dari tautan itu",
+        ["Track %d"] = "Lagu %d", ["Unknown artist"] = "Artis tidak dikenal",
+    }},
+    {"vi", "Tiếng Việt", {
+        ["search..."] = "tìm kiếm...", ["filter..."] = "lọc...", ["type here..."] = "nhập tại đây...",
+        ["Shutdown"] = "Tắt", ["Destroy GGDM interface?"] = "Xóa giao diện GGDM?",
+        ["Cancel"] = "Hủy", ["Destroy"] = "Xóa", ["OK"] = "OK",
+        ["PAUSED"] = "TẠM DỪNG", ["STOPPED"] = "ĐÃ DỪNG",
+        ["SELECT  //  TAB"] = "CHỌN  //  TAB", ["DRAG  /  SCROLL  /  TAP"] = "KÉO  /  CUỘN  /  CHẠM",
+        ["LOADING ASSETS"] = "ĐANG TẢI TÀI NGUYÊN", ["COPY"] = "SAO CHÉP", ["DONE"] = "XONG", ["PRESS"] = "NHẤN",
+        ["Clipboard"] = "Bộ nhớ tạm", ["Executor does not support setclipboard"] = "Executor không hỗ trợ setclipboard",
+        ["Config"] = "Cấu hình", ["Saved: %s"] = "Đã lưu: %s", ["Save failed"] = "Lưu thất bại",
+        ["Config not found: %s"] = "Không tìm thấy cấu hình: %s", ["Load failed"] = "Tải thất bại", ["Loaded: %s"] = "Đã tải: %s",
+        ["None"] = "Không có", ["Language"] = "Ngôn ngữ", ["Music"] = "Nhạc", ["MUSIC LIBRARY"] = "THƯ VIỆN NHẠC",
+        ["NOW PLAYING"] = "ĐANG PHÁT", ["Nothing playing"] = "Không có bài nào đang phát",
+        ["SHUFFLE"] = "NGẪU NHIÊN", ["LOOP: ALL"] = "LẶP: TẤT CẢ", ["LOOP: ONE"] = "LẶP: MỘT BÀI", ["LOOP: OFF"] = "LẶP: TẮT",
+        ["ADD"] = "THÊM", ["asset id or link..."] = "id asset hoặc liên kết...", ["%d tracks"] = "%d bài",
+        ["Added: %s"] = "Đã thêm: %s", ["Already in the library"] = "Đã có trong thư viện",
+        ["Invalid asset id or link"] = "Id hoặc liên kết không hợp lệ",
+        ["Could not load audio from that link"] = "Không thể tải âm thanh từ liên kết đó",
+        ["Track %d"] = "Bài %d", ["Unknown artist"] = "Nghệ sĩ không rõ",
+    }},
+    {"ru", "Русский", {
+        ["search..."] = "поиск...", ["filter..."] = "фильтр...", ["type here..."] = "введите...",
+        ["Shutdown"] = "Выключение", ["Destroy GGDM interface?"] = "Удалить интерфейс GGDM?",
+        ["Cancel"] = "Отмена", ["Destroy"] = "Удалить", ["OK"] = "ОК",
+        ["PAUSED"] = "ПАУЗА", ["STOPPED"] = "СТОП",
+        ["SELECT  //  TAB"] = "ВЫБОР  //  ВКЛАДКА", ["DRAG  /  SCROLL  /  TAP"] = "ТЯНИТЕ  /  ПРОКРУТКА  /  НАЖМИТЕ",
+        ["LOADING ASSETS"] = "ЗАГРУЗКА РЕСУРСОВ", ["ON"] = "ВКЛ", ["OFF"] = "ВЫКЛ",
+        ["COPY"] = "КОПИЯ", ["DONE"] = "ГОТОВО", ["PRESS"] = "НАЖМИТЕ",
+        ["Clipboard"] = "Буфер обмена", ["Executor does not support setclipboard"] = "Executor не поддерживает setclipboard",
+        ["Config"] = "Конфиг", ["Saved: %s"] = "Сохранено: %s", ["Save failed"] = "Не удалось сохранить",
+        ["Config not found: %s"] = "Конфиг не найден: %s", ["Load failed"] = "Не удалось загрузить", ["Loaded: %s"] = "Загружено: %s",
+        ["None"] = "Нет", ["Language"] = "Язык", ["Music"] = "Музыка", ["MUSIC LIBRARY"] = "МУЗЫКАЛЬНАЯ БИБЛИОТЕКА",
+        ["NOW PLAYING"] = "СЕЙЧАС ИГРАЕТ", ["Nothing playing"] = "Ничего не играет",
+        ["SHUFFLE"] = "ПЕРЕМЕШАТЬ", ["LOOP: ALL"] = "ПОВТОР: ВСЕ", ["LOOP: ONE"] = "ПОВТОР: ОДИН", ["LOOP: OFF"] = "ПОВТОР: ВЫКЛ",
+        ["ADD"] = "ДОБАВИТЬ", ["asset id or link..."] = "asset id или ссылка...", ["%d tracks"] = "Треков: %d",
+        ["Added: %s"] = "Добавлено: %s", ["Already in the library"] = "Уже в библиотеке",
+        ["Invalid asset id or link"] = "Неверный asset id или ссылка",
+        ["Could not load audio from that link"] = "Не удалось загрузить аудио по ссылке",
+        ["Track %d"] = "Трек %d", ["Unknown artist"] = "Неизвестный исполнитель",
+    }},
+    {"zh", "中文", {
+        ["search..."] = "搜索...", ["filter..."] = "筛选...", ["type here..."] = "在此输入...",
+        ["Shutdown"] = "关机", ["Destroy GGDM interface?"] = "销毁 GGDM 界面？",
+        ["Cancel"] = "取消", ["Destroy"] = "销毁", ["OK"] = "确定",
+        ["PAUSED"] = "已暂停", ["STOPPED"] = "已停止",
+        ["SELECT  //  TAB"] = "选择  //  标签页", ["DRAG  /  SCROLL  /  TAP"] = "拖动  /  滚动  /  点击",
+        ["LOADING ASSETS"] = "正在加载资源", ["ON"] = "开", ["OFF"] = "关",
+        ["COPY"] = "复制", ["DONE"] = "完成", ["PRESS"] = "按键",
+        ["Clipboard"] = "剪贴板", ["Executor does not support setclipboard"] = "执行器不支持 setclipboard",
+        ["Config"] = "配置", ["Saved: %s"] = "已保存：%s", ["Save failed"] = "保存失败",
+        ["Config not found: %s"] = "未找到配置：%s", ["Load failed"] = "加载失败", ["Loaded: %s"] = "已加载：%s",
+        ["None"] = "无", ["Language"] = "语言", ["Music"] = "音乐", ["MUSIC LIBRARY"] = "音乐库",
+        ["NOW PLAYING"] = "正在播放", ["Nothing playing"] = "没有正在播放的内容",
+        ["SHUFFLE"] = "随机", ["LOOP: ALL"] = "循环：全部", ["LOOP: ONE"] = "循环：单曲", ["LOOP: OFF"] = "循环：关",
+        ["ADD"] = "添加", ["asset id or link..."] = "资源 ID 或链接...", ["%d tracks"] = "%d 首曲目",
+        ["Added: %s"] = "已添加：%s", ["Already in the library"] = "已在音乐库中",
+        ["Invalid asset id or link"] = "无效的资源 ID 或链接",
+        ["Could not load audio from that link"] = "无法从该链接加载音频",
+        ["Track %d"] = "曲目 %d", ["Unknown artist"] = "未知艺术家",
+    }},
+    {"ja", "日本語", {
+        ["search..."] = "検索...", ["filter..."] = "絞り込み...", ["type here..."] = "ここに入力...",
+        ["Shutdown"] = "シャットダウン", ["Destroy GGDM interface?"] = "GGDM インターフェースを破棄しますか？",
+        ["Cancel"] = "キャンセル", ["Destroy"] = "破棄", ["OK"] = "OK",
+        ["PAUSED"] = "一時停止", ["STOPPED"] = "停止",
+        ["SELECT  //  TAB"] = "選択  //  タブ", ["DRAG  /  SCROLL  /  TAP"] = "ドラッグ  /  スクロール  /  タップ",
+        ["LOADING ASSETS"] = "アセットを読み込み中", ["ON"] = "オン", ["OFF"] = "オフ",
+        ["COPY"] = "コピー", ["DONE"] = "完了", ["PRESS"] = "キーを押す",
+        ["Clipboard"] = "クリップボード", ["Executor does not support setclipboard"] = "この Executor は setclipboard に対応していません",
+        ["Config"] = "設定", ["Saved: %s"] = "保存しました: %s", ["Save failed"] = "保存に失敗しました",
+        ["Config not found: %s"] = "設定が見つかりません: %s", ["Load failed"] = "読み込みに失敗しました", ["Loaded: %s"] = "読み込みました: %s",
+        ["None"] = "なし", ["Language"] = "言語", ["Music"] = "音楽", ["MUSIC LIBRARY"] = "ミュージックライブラリ",
+        ["NOW PLAYING"] = "再生中", ["Nothing playing"] = "再生中の曲はありません",
+        ["SHUFFLE"] = "シャッフル", ["LOOP: ALL"] = "ループ: 全曲", ["LOOP: ONE"] = "ループ: 1曲", ["LOOP: OFF"] = "ループ: オフ",
+        ["ADD"] = "追加", ["asset id or link..."] = "アセットID またはリンク...", ["%d tracks"] = "%d 曲",
+        ["Added: %s"] = "追加しました: %s", ["Already in the library"] = "すでにライブラリにあります",
+        ["Invalid asset id or link"] = "無効なアセットID またはリンクです",
+        ["Could not load audio from that link"] = "そのリンクから音声を読み込めませんでした",
+        ["Track %d"] = "トラック %d", ["Unknown artist"] = "不明なアーティスト",
+    }},
+    {"ko", "한국어", {
+        ["search..."] = "검색...", ["filter..."] = "필터...", ["type here..."] = "여기에 입력...",
+        ["Shutdown"] = "종료", ["Destroy GGDM interface?"] = "GGDM 인터페이스를 삭제할까요?",
+        ["Cancel"] = "취소", ["Destroy"] = "삭제", ["OK"] = "확인",
+        ["PAUSED"] = "일시정지", ["STOPPED"] = "정지됨",
+        ["SELECT  //  TAB"] = "선택  //  탭", ["DRAG  /  SCROLL  /  TAP"] = "드래그  /  스크롤  /  탭",
+        ["LOADING ASSETS"] = "에셋 불러오는 중", ["ON"] = "켬", ["OFF"] = "끔",
+        ["COPY"] = "복사", ["DONE"] = "완료", ["PRESS"] = "키 입력",
+        ["Clipboard"] = "클립보드", ["Executor does not support setclipboard"] = "이 익스큐터는 setclipboard를 지원하지 않습니다",
+        ["Config"] = "설정", ["Saved: %s"] = "저장됨: %s", ["Save failed"] = "저장 실패",
+        ["Config not found: %s"] = "설정을 찾을 수 없음: %s", ["Load failed"] = "불러오기 실패", ["Loaded: %s"] = "불러옴: %s",
+        ["None"] = "없음", ["Language"] = "언어", ["Music"] = "음악", ["MUSIC LIBRARY"] = "음악 라이브러리",
+        ["NOW PLAYING"] = "재생 중", ["Nothing playing"] = "재생 중인 곡 없음",
+        ["SHUFFLE"] = "셔플", ["LOOP: ALL"] = "반복: 전체", ["LOOP: ONE"] = "반복: 한 곡", ["LOOP: OFF"] = "반복: 끔",
+        ["ADD"] = "추가", ["asset id or link..."] = "에셋 ID 또는 링크...", ["%d tracks"] = "%d곡",
+        ["Added: %s"] = "추가됨: %s", ["Already in the library"] = "이미 라이브러리에 있음",
+        ["Invalid asset id or link"] = "잘못된 에셋 ID 또는 링크",
+        ["Could not load audio from that link"] = "해당 링크에서 오디오를 불러올 수 없음",
+        ["Track %d"] = "트랙 %d", ["Unknown artist"] = "알 수 없는 아티스트",
+    }},
+}
+for _, l in ipairs(LOCALES) do GGDM:AddLocale(l[1], l[3], l[2]) end
+LOCALES = nil
 
 return GGDM
