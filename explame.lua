@@ -6,47 +6,64 @@ local GGDM = loadstring(game:HttpGet("https://techtools.cz/paste-api/pastes/ggdm
 local Players  = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
 local LocalPlayer = Players.LocalPlayer
- 
+
 local Window = GGDM:CreateWindow({
     Title = "GGDM",
     SubTitle = "Premium Interface",
     Blur = true,
     CloseOnBackdrop = false,
-    -- Theme = "Ocean",            -- Violet / Ocean / Rose / Mint / Sunset / Sakura / Slate / Amber (หรือตารางสีเอง)
-    -- Accent = Color3.fromRGB(255, 120, 80),   -- เปลี่ยนเฉพาะสี accent
-    -- Logo = "rbxassetid://123456",            -- หรือ 123456 / "https://raw.githubusercontent.com/.../logo.png" / "logo.png"
-    -- LogoText = "GG",            -- ตัวอักษรบนโลโก้ (ใช้เมื่อไม่ได้ใส่ Logo)
-    -- BackdropTransparency = 0.3, -- ความโปร่งของฉากหลังแบบ modal
-    -- Stars = 0,                  -- 0 = ปิดดาว
-    -- Music = false,              -- ปิดเพลงพื้นหลัง/แถบควบคุมเพลง
-    -- MusicVolume = 0.8,          -- ระดับเสียงเพลงเริ่มต้น (0-1)
-    -- MusicTracks = {123, 456},   -- ใส่รายการเพลงของคุณเอง (asset id)
-    -- Muffle = false,             -- ปิดการลดเสียงเกมตอนเปิด UI
+    -- Theme = "Ocean",            -- Violet / Ocean / Rose / Mint / Sunset / Sakura / Slate / Amber (or your own color table)
+    -- Accent = Color3.fromRGB(255, 120, 80),   -- change only the accent color
+    -- Logo = "rbxassetid://123456",            -- or 123456 / "https://raw.githubusercontent.com/.../logo.png" / "logo.png"
+    -- LogoText = "GG",            -- letters on the logo (used when no Logo is given)
+    -- BackdropTransparency = 0.3, -- transparency of the modal backdrop
+    -- Stars = 0,                  -- 0 = no stars
+    -- Muffle = false,             -- don't lower the game audio while the UI is open
+
+    -- Music
+    -- Music = false,              -- disable background music and the music controls
+    -- MusicVolume = 0.8,          -- starting volume (0-1)
+    -- MusicTracks = {123, {Id = 456, Title = "My song", Artist = "Me"}},  -- your own default library (asset ids)
+    -- MusicShuffle = true,        -- shuffled by default (also switchable in the library panel)
+    -- RememberMusic = true,       -- remember added/removed tracks, shuffle and loop mode between sessions
+
+    -- Language
+    -- Language = "auto",          -- "en", "th", "es", "pt", "id", "vi", "ru", "zh", "ja", "ko" or "auto" (Roblox locale)
+    -- RememberLanguage = true,    -- remember the language picked at runtime
+    Translations = {               -- your own texts: English text is the key (texts without a translation stay as written)
+        th = {
+            ["Click me"] = "กดฉัน", ["Clicked: %d"] = "กดแล้ว: %d ครั้ง", ["Open Dialog"] = "เปิดกล่องข้อความ",
+            ["Send Notification"] = "ส่งการแจ้งเตือน", ["Welcome to GGDM"] = "ยินดีต้อนรับสู่ GGDM",
+        },
+    },
 })
- 
--- AddTab(ชื่อ, คำอธิบาย, ไอคอน)  ไอคอนเป็น asset id / raw link ก็ได้ ไม่ใส่ = ใช้ตัวอักษรแรก
--- หรือ AddTab({Title = "Home", Description = "...", Icon = 123456, IconTint = false})
+
+-- AddTab(name, description, icon)  icon = asset id or raw link; omitted = first letter of the name
+-- or AddTab({Title = "Home", Description = "...", Icon = 123456, IconTint = false})
 local Home     = Window:AddTab("Home", "welcome // start here", 107739421502217)
 local Player   = Window:AddTab("Player", "movement // character", 110136909178205)
 local Visual   = Window:AddTab("Visual", "camera // lighting", 78134819718605)
 local Widgets  = Window:AddTab("Widgets", "all elements // layout", 77860784119644)
 local Settings = Window:AddTab("Settings", "interface // config", 72597324329563)
 local About    = Window:AddTab("About", "credits // info")
- 
+
 -- HOME
 Home:AddParagraph({
-    Title = "Welcome to GGDM v3.9",
-    Content = "ลากการ์ดด้านขวาขึ้นลงหรือแตะเพื่อเปลี่ยนแท็บ แตะไอคอนโลโก้เพื่อเปิด/ปิด (แถบล่างขวาคือตัวควบคุมเพลง) ปุ่มวงกลมมุมขวาบนคือ Destroy",
+    Title = "Welcome to GGDM",
+    Content = "Drag the cards on the right or tap one to switch tabs. Tap the logo bubble to open/close the UI. The bottom right is the music player (tap the list icon for the music library). The round button at the top right is Destroy.",
 })
 Home:AddSection("Live Label")
--- Label อัปเดตเองได้: ผูกฟังก์ชัน หรือสั่ง :Set() เอง
+-- Labels can update themselves: bind a function (Update / :Bind) or call :Set() yourself
 local FpsLabel = Home:AddLabel("...", {Update = function()
-    return string.format("เวลา %s  |  ผู้เล่น %d คน", os.date("%H:%M:%S"), #Players:GetPlayers())
+    return string.format("Time %s  |  Players %d", os.date("%H:%M:%S"), #Players:GetPlayers())
 end, Interval = 1})
-local Counter, count = Home:AddLabel("Clicked: 0"), 0
+-- Window:T(key, ...) translates + formats with the active language; refresh it when the language changes
+local count = 0
+local Counter = Home:AddLabel(Window:T("Clicked: %d", count))
+Window:OnLanguageChanged(function() Counter:Set(Window:T("Clicked: %d", count)) end)
 Home:AddButton({
-    Title = "Click me", Description = "label ด้านบนจะเปลี่ยนตาม", Primary = true,
-    Callback = function() count = count + 1; Counter:Set("Clicked: " .. count) end,
+    Title = "Click me", Description = "the label above follows", Primary = true,
+    Callback = function() count = count + 1; Counter:Set(Window:T("Clicked: %d", count)) end,
 })
 Home:AddButtonRow({Buttons = {
     {Title = "Dim label", Callback = function() Counter:SetEnabled(false) end},
@@ -54,19 +71,19 @@ Home:AddButtonRow({Buttons = {
     {Title = "Hide", Callback = function() FpsLabel:SetVisible(false) end},
     {Title = "Show", Callback = function() FpsLabel:SetVisible(true) end},
 }})
- 
+
 Home:AddSection("Quick Actions")
 Home:AddButton({
-    Title = "Open Dialog", Description = "ตัวอย่าง modal dialog",
+    Title = "Open Dialog", Description = "modal dialog example",
     Tooltip = "Modal with confirm buttons",
     Callback = function()
         Window:Dialog({
             Title = "Confirm",
-            Content = "ต้องการดำเนินการต่อหรือไม่?",
+            Content = "Do you want to continue?",
             Buttons = {
                 {Title = "Cancel"},
                 {Title = "Confirm", Primary = true, Callback = function()
-                    Window:Notify({Title = "Success", Content = "ยืนยันเรียบร้อย", Type = "Success"})
+                    Window:Notify({Title = "Success", Content = "Confirmed", Type = "Success"})
                 end},
             },
         })
@@ -80,10 +97,10 @@ Home:AddSegmented({
 Home:AddButton({
     Title = "Send Notification",
     Callback = function()
-        Window:Notify({Title = notifyType, Content = "ตัวอย่างการแจ้งเตือนแบบ " .. notifyType, Type = notifyType})
+        Window:Notify({Title = notifyType, Content = "Example " .. notifyType .. " notification", Type = notifyType})
     end,
 })
- 
+
 -- PLAYER
 local function GetHumanoid()
     local c = LocalPlayer.Character
@@ -103,8 +120,8 @@ Player:AddButtonRow({Buttons = {
     {Title = "Fast", Callback = function() WS:Set(60) end},
     {Title = "Super", Primary = true, Callback = function() WS:Set(100); JP:Set(150) end},
 }})
-Player:AddCheckbox({Title = "Infinite Jump", Description = "กดกระโดดซ้ำกลางอากาศ", Flag = "InfJump"})
- 
+Player:AddCheckbox({Title = "Infinite Jump", Description = "jump again in mid-air", Flag = "InfJump"})
+
 -- VISUAL
 Visual:AddSection("Camera")
 Visual:AddSlider({
@@ -114,7 +131,7 @@ Visual:AddSlider({
 Visual:AddSection("Lighting")
 local savedLighting
 Visual:AddToggle({
-    Title = "Fullbright", Description = "ทำให้แมพสว่าง (เห็นแค่เรา)", Flag = "Fullbright",
+    Title = "Fullbright", Description = "brightens the map (only you see it)", Flag = "Fullbright",
     Callback = function(on)
         if on then
             savedLighting = {Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, FogEnd = Lighting.FogEnd,
@@ -130,7 +147,7 @@ Visual:AddColorPicker({
     Title = "Ambient Color", Default = Color3.fromRGB(139, 92, 246), Flag = "Ambient",
     Callback = function(c) Lighting.OutdoorAmbient = c end,
 })
- 
+
 -- WIDGETS
 local Left, Right = Widgets:AddColumns(2)
 local G1 = Left:AddGroup({Title = "Controls"})
@@ -138,14 +155,14 @@ G1:AddToggle({Title = "Switch", Flag = "W_Switch"})
 G1:AddCheckbox({Title = "Checkbox", Default = true, Flag = "W_Check"})
 G1:AddSegmented({Title = "Mode", Options = {"Low", "Mid", "High"}, Default = "Mid", Flag = "W_Mode"})
 G1:AddSlider({Title = "Amount", Min = 0, Max = 1, Increment = 0.05, Default = 0.5, Flag = "W_Amount"})
- 
+
 local G2 = Right:AddGroup({Title = "Inputs"})
 G2:AddTextbox({Title = "Text", Placeholder = "hello...", Flag = "W_Text"})
 G2:AddKeybind({Title = "Action", Default = Enum.KeyCode.F, Flag = "W_Key",
     Callback = function() Window:Notify({Title = "Keybind", Content = "Action key pressed"}) end})
 G2:AddDropdown({Title = "Tags", Multi = true, Options = {"Retro", "Cute", "Neon", "Pixel"}, Default = {"Retro"}, Flag = "W_Tags"})
 G2:AddColorPicker({Title = "Color", Default = Color3.fromRGB(212, 120, 255), Flag = "W_Color"})
- 
+
 Widgets:AddSection("Feedback")
 local Prog = Widgets:AddProgress({Title = "Loading", Default = 35})
 Widgets:AddButtonRow({Buttons = {
@@ -158,15 +175,15 @@ Widgets:AddDropdown({
     Options = {"Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliet"},
     Callback = function(v) print("Picked:", v) end,
 })
- 
+
 Widgets:AddSection("Code Box")
--- กล่องโค้ดมี syntax highlight, เลขบรรทัด, เลื่อนได้, ปุ่ม COPY
+-- Code box: syntax highlight, line numbers, scrollable, COPY button
 local Code = Widgets:AddCode({Title = "example.lua", Language = "lua", Height = 220, Code = [[
 -- GGDM quick start
 local GGDM = loadstring(game:HttpGet("https://example.com/ggdm.lib.lua"))()
 local Window = GGDM:CreateWindow({Title = "My Hub", Theme = "Ocean"})
 local Tab = Window:AddTab("Main", "features")
- 
+
 Tab:AddToggle({
     Title = "Auto Farm",
     Flag = "AutoFarm",
@@ -180,13 +197,13 @@ Tab:AddToggle({
 Widgets:AddButton({Title = "Change code text", Callback = function()
     Code:Set('print("updated at " .. os.date("%H:%M:%S"))\nreturn true')
 end})
- 
+
 local G3 = Widgets:AddGroup({Title = "Advanced", Collapsed = true})
 G3:AddImage({Image = "rbxthumb://type=AvatarHeadShot&id=" .. LocalPlayer.UserId .. "&w=420&h=420", Height = 150,
     Caption = LocalPlayer.DisplayName})
 G3:AddDivider()
 G3:AddLabel("Groups can be collapsed and nested inside columns")
- 
+
 -- SETTINGS
 Settings:AddSection("Theme")
 Settings:AddDropdown({
@@ -197,23 +214,26 @@ Settings:AddColorPicker({
     Title = "Accent color", Default = GGDM.Theme.Accent, Flag = "AccentColor",
     Callback = function(c) Window:SetAccent(c) end,
 })
- 
+
 Settings:AddSection("Logo")
 local logoSrc = ""
-Settings:AddTextbox({Title = "Logo (id / raw link)", Placeholder = "123456 หรือ https://.../logo.png",
+Settings:AddTextbox({Title = "Logo (id / raw link)", Placeholder = "123456 or https://.../logo.png",
     Callback = function(t) logoSrc = t end})
 Settings:AddButtonRow({Buttons = {
     {Title = "Apply logo", Primary = true, Callback = function() Window:SetLogo(logoSrc) end},
     {Title = "Reset logo", Callback = function() Window:SetLogo(nil) end},
 }})
- 
+
+Settings:AddSection("Language")
+Settings:AddLanguagePicker()   -- lists GGDM.LocaleOrder; the whole UI switches live (Window:SetLanguage("th") does the same)
+
 Settings:AddSection("Interface")
 Settings:AddToggle({
-    Title = "Muffle game audio", Description = "ลดเสียงในเกมให้เหมือนอยู่ใต้น้ำตอนเปิด UI", Default = true,
+    Title = "Muffle game audio", Description = "lowers the game audio (underwater feel) while the UI is open", Default = true,
     Callback = function(v) Window:SetMuffle(v) end,
 })
 Settings:AddToggle({
-    Title = "Close on backdrop", Description = "แตะพื้นที่ว่างเพื่อปิด UI",
+    Title = "Close on backdrop", Description = "tap the empty backdrop to close the UI",
     Callback = function(v) Window.CloseOnBackdrop = v end,
 })
 Settings:AddSection("Audio")
@@ -222,7 +242,13 @@ Settings:AddSlider({Title = "Music volume", Min = 0, Max = 100, Default = 80, Su
 Settings:AddSlider({Title = "SFX volume", Min = 0, Max = 100, Default = 100, Suffix = "%",
     Callback = function(v) Window:SetVolume(v / 100) end})
 Settings:AddToggle({Title = "Mute SFX", Callback = function(v) Window:SetMuted(v) end})
- 
+
+-- Music library: now playing, seek bar, shuffle/loop, track list and an "add by asset id / link" box.
+-- The same panel opens from the list icon in the bottom bar. Window.Music exposes the full API:
+--   :AddTrack(src, title, artist, onDone)  :RemoveTrack(i)  :PlayTrack(i)  :Next()  :Prev()  :Toggle()  :Stop()
+--   :Seek(sec)  :SetShuffle(bool)  :SetLoop("all"|"one"|"off")  :SetVolume(0-1)  :OnChanged(fn)
+Settings:AddMusicLibrary({Height = 400})
+
 Settings:AddSection("Config")
 local cfgName = "default"
 Settings:AddTextbox({Title = "Config name", Placeholder = "default", Callback = function(t) cfgName = t end})
@@ -235,11 +261,11 @@ Settings:AddButtonRow({Buttons = {
 }})
 Settings:AddSection("Danger")
 Settings:AddButton({
-    Title = "Destroy UI", Description = "ลบ UI พร้อมแอนิเมชัน",
+    Title = "Destroy UI", Description = "removes the UI with an animation",
     Callback = function()
         Window:Dialog({
             Title = "Destroy UI", Type = "Error",
-            Content = "ต้องการลบ UI ออกทั้งหมดใช่ไหม?",
+            Content = "Remove the whole UI?",
             Buttons = {
                 {Title = "Cancel"},
                 {Title = "Destroy", Primary = true, Callback = function() Window:Destroy() end},
@@ -247,14 +273,14 @@ Settings:AddButton({
         })
     end,
 })
- 
+
 -- ABOUT
-About:AddParagraph({Title = "GGDM Library v3.2", Content = "Full-screen osu!-style interface, modal backdrop, live themes, custom logo, syntax-highlighted code box, synthesized SFX."})
+About:AddParagraph({Title = "GGDM Library v4.0", Content = "Full-screen osu!-style interface, modal backdrop, live themes, custom logo, syntax-highlighted code box, synthesized SFX."})
 About:AddLabel("8 built-in themes + custom accent")
 About:AddLabel("Supports PC and Mobile")
+About:AddLabel("10 built-in languages, switchable live")
 About:AddLabel("Config / theme / logo cache use writefile (falls back to memory)")
- 
+
+-- load the "default" config automatically if it exists (silent when missing)
 Window:LoadConfig("default", true)
 Window:Notify({Title = "GGDM", Content = "Loaded successfully", Type = "Success", Duration = 5})
-```
- 
