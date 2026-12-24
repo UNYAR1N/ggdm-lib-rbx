@@ -1,8 +1,9 @@
---loader
-local GGDM = loadstring(game:HttpGet("https://techtools.cz/paste-api/pastes/ggdm/raw"))()```
- 
+--[[ GGDM v4.0 usage example
+     1) Upload ggdm.lib.lua to GitHub/pastebin (raw link) and put the link below
+     2) Or test locally: local GGDM = loadstring(readfile("ggdm.lib.lua"))()
+]]
+local GGDM = loadstring(game:HttpGet("https://raw.githubusercontent.com/UNYAR1N/ggdm-lib-rbx/refs/heads/main/sc/source%20%20ui.txt"))()
 
- 
 local Players  = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
 local LocalPlayer = Players.LocalPlayer
@@ -19,6 +20,17 @@ local Window = GGDM:CreateWindow({
     -- BackdropTransparency = 0.3, -- transparency of the modal backdrop
     -- Stars = 0,                  -- 0 = no stars
     -- Muffle = false,             -- don't lower the game audio while the UI is open
+
+    -- Key system: a full-screen key screen opens first; nothing else of the library is built until the key is valid
+    -- KeySystem = {
+    --     Title = "My Hub", Note = "Join our discord to get a key", URL = "https://discord.gg/xxxx",
+    --     Key = {"word1", "word2"},                    -- plain words ...
+    --     -- KeyHash = "<sha256 hex of the key>",      -- ... or hashed (the key is not readable in the script)
+    --     -- KeyValidator = function(key) return key == "x" end,
+    --     -- API = {{Type = "platoboost", ServiceId = 1, Secret = "..."}},  -- or platoboost / pandadevelopment / luarmor / junkiedevelopment
+    --     SaveKey = true,
+    --     GetKey = false,                              -- hide the Get Key button (default: shown only when URL / API gives a link)
+    -- },
 
     -- Music
     -- Music = false,              -- disable background music and the music controls
@@ -212,9 +224,12 @@ Settings:AddDropdown({
 })
 Settings:AddColorPicker({
     Title = "Accent color", Default = GGDM.Theme.Accent, Flag = "AccentColor",
+    FollowTheme = "Accent",   -- glides to the theme colour whenever the theme changes (picker:Set / :Tween also animate)
     Callback = function(c) Window:SetAccent(c) end,
 })
 
+Settings:AddSlider({Title = "Window transparency", Min = 0, Max = 35, Default = 10, Suffix = "%",
+    Callback = function(v) Window:SetTransparency(v / 100) end})   -- limited to 35% so the window stays readable
 Settings:AddSection("Logo")
 local logoSrc = ""
 Settings:AddTextbox({Title = "Logo (id / raw link)", Placeholder = "123456 or https://.../logo.png",
@@ -275,11 +290,50 @@ Settings:AddButton({
 })
 
 -- ABOUT
-About:AddParagraph({Title = "GGDM Library v4.0", Content = "Full-screen osu!-style interface, modal backdrop, live themes, custom logo, syntax-highlighted code box, synthesized SFX."})
+About:AddParagraph({Title = "GGDM Library v5.0", Content = "Full-screen osu!-style interface, modal backdrop, live themes, custom logo, syntax-highlighted code box, synthesized SFX."})
 About:AddLabel("8 built-in themes + custom accent")
 About:AddLabel("Supports PC and Mobile")
 About:AddLabel("10 built-in languages, switchable live")
 About:AddLabel("Config / theme / logo cache use writefile (falls back to memory)")
+
+
+--==================== Extra elements demo ====================--
+local Wind = Window:Section({Title = "Extras"})
+local WT = Wind:Tab({Title = "Extras", Desc = "Extra elements and API", Icon = "lucide:wind"})
+Window:Tag({Title = "v5.0", Color = Color3.fromRGB(139, 92, 246)})
+Window:CreateTopbarButton("Hello", "lucide:bell", function() Window:Notify({Title = "Topbar", Content = "Button clicked"}) end)
+
+local Config = Window.ConfigManager:CreateConfig("demo")
+Window:SetCurrentConfig(Config)
+
+WT:Paragraph({Title = "Paragraph", Desc = "Title / Desc / Image / Buttons-style config keys work too"})
+WT:Toggle({Title = "Toggle", Flag = "demo_toggle", Value = true, Callback = function(v) print("toggle", v) end})
+WT:Toggle({Title = "Checkbox", Type = "Checkbox", Flag = "demo_check"})
+WT:Slider({Title = "Slider", Flag = "demo_slider", Step = 1, Value = {Min = 0, Max = 100, Default = 40}, Callback = function(v) print(v) end})
+WT:Dropdown({Title = "Dropdown", Flag = "demo_dd", Values = {"One", "Two", "Three"}, Value = "Two", Callback = function(v) print(v) end})
+WT:Colorpicker({Title = "Colorpicker", Flag = "demo_color", Default = Color3.fromRGB(139, 92, 246), Transparency = 0, Callback = function(c, a) print(c, a) end})
+WT:Input({Title = "Input", Flag = "demo_input", Placeholder = "type here"})
+WT:Keybind({Title = "Keybind", Flag = "demo_key", Value = "F", Callback = function() print("key") end})
+local locked = WT:Button({Title = "Locked button", Desc = "press Unlock below", Locked = true, LockedTitle = "Locked"})
+WT:Button({Title = "Unlock it", Callback = function() locked:Unlock() end})
+WT:Space()
+WT:Section({Title = "Section (collapsible)", Opened = true}):Button({Title = "Inside the section"})
+WT:Button({Title = "Save config", Callback = function() Config:Save() end})
+WT:Button({Title = "Load config", Callback = function() Config:Load() end})
+-- Key locks: enforced in code, so deleting the lock overlay with Dex does not enable the function
+local VIP = GGDM.KeySys.New({Key = "vip123", Title = "VIP", Note = "Enter the VIP key", SaveKey = true, SaveName = "vip"})
+WT:Toggle({Title = "VIP: fly", Desc = "locked until the VIP key is entered", KeyLock = VIP, Callback = function(v) print("fly", v) end})
+WT:Button({Title = "VIP: run a function", Desc = "key dialog opens first", Callback = VIP:Wrap(function() print("VIP function ran") end, Window)})
+WT:Button({Title = "Toast", Desc = "small pill at the bottom", Callback = function()
+    Window:Toast({Text = "Copied to clipboard", Type = "Success", Icon = "lucide:check"})
+end})
+WT:Button({Title = "Popup", Callback = function()
+    Window:Popup({Title = "Popup", Content = "Popup", Buttons = {{Title = "Close", Variant = "Primary"}}})
+end})
+WT:Button({Title = "Rich notify", Callback = function()
+    Window:Notify({Title = "Update", Content = "A new version is available", Icon = "lucide:download", Duration = 8,
+        Buttons = {{Title = "Later"}, {Title = "Update", Variant = "Primary", Callback = function() print("update") end}}})
+end})
 
 -- load the "default" config automatically if it exists (silent when missing)
 Window:LoadConfig("default", true)
