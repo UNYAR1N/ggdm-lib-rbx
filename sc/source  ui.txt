@@ -170,24 +170,43 @@ GGDM.MakePalette, GGDM.AccentSet = MakePalette, AccentSet
 local Alias = {}
 local function AddAlias() for _, k in ipairs(THEME_KEYS) do Alias[RGBKey(Theme[k])] = k end end
 AddAlias()
+-- TM.Cur  = colour -> key of the theme that is active now        (exact: Distinct makes every key unique inside one theme)
+-- TM.Prev = colour -> key of the theme that was shown until the last switch (what the UI tree is painted with right now)
+-- The append-only Alias history is only a fallback for colours that were left behind (a tween that finished after the switch,
+-- a colour captured by a closure). It is ambiguous between themes, so it never overrides these two exact maps.
+local TM = {Prev = {}, Cur = {}}
+function TM.Map() local m = {} for _, k in ipairs(THEME_KEYS) do m[RGBKey(Theme[k])] = k end return m end
+TM.Cur = TM.Map()
 local function Resolve(c)
-    local k = Alias[RGBKey(c)]
+    local r = RGBKey(c)
+    if TM.Cur[r] then return c end                 -- already a colour of the current theme
+    local k = Alias[r]
     return k and Theme[k] or c
 end
 
 local function ApplyPalette(p)
+    TM.Prev = TM.Map()               -- what the tree shows now
     AddAlias()                       -- remember the previous theme colors before switching
     for _, k in ipairs(THEME_KEYS) do if p[k] then Theme[k] = p[k] end end
     Distinct(Theme)
     AddAlias()
+    TM.Cur = TM.Map()
     CARD_TEXT = Theme.SubText:Lerp(Theme.Text, 0.5)
     CARD_SUB  = Theme.Text:Lerp(Theme.AccentLight, 0.12)
 end
 
-local function RecolorTree(root)
+local function RecolorTree(root, sweep)
+    -- sweep = true: second pass for stragglers only (nothing is assumed about the previous theme any more)
+    local function KeyOf(c)
+        local r = RGBKey(c)
+        local k = not sweep and TM.Prev[r] or nil
+        if k then return k end
+        if TM.Cur[r] then return nil end           -- already a current colour: leave it
+        return Alias[r]
+    end
     local function fix(inst, prop)
         local c = inst[prop]
-        local k = Alias[RGBKey(c)]
+        local k = KeyOf(c)
         if k then
             local n = Theme[k]
             if n ~= c then inst[prop] = n end
@@ -211,7 +230,7 @@ local function RecolorTree(root)
                 local changed, kps = false, {}
                 for i, kp in ipairs(d.Color.Keypoints) do
                     local v = kp.Value
-                    local k = Alias[RGBKey(v)]
+                    local k = KeyOf(v)
                     if k and Theme[k] ~= v then v = Theme[k]; changed = true end
                     kps[i] = ColorSequenceKeypoint.new(kp.Time, v)
                 end
@@ -229,7 +248,7 @@ local S_SWITCH = "rbxasset://sounds/switch.wav"
 local S_PING   = "rbxasset://sounds/electronicpingshort.wav"
 local S_SWOOSH = "rbxasset://sounds/swoosh.wav"
 
-local SFX_VER, SFX_DIR = "v1", "GGDM_SFX"
+local SFX_VER, SFX_DIR = "v2", "GGDM_SFX"
 local BELL = {{1, 1}, {2.76, 0.32}, {5.4, 0.1}}   -- small, clear bell-like harmonics
 local SOFT = {{1, 1}, {2, 0.22}}
 
@@ -296,9 +315,13 @@ local function BuildSfx()
     for name, d in pairs(SFX_DEFS) do
         pcall(function()
             local path = SFX_DIR .. "/" .. SFX_VER .. "_" .. name .. ".wav"
-            if not (typeof(isfile) == "function" and isfile(path)) then
-                writefile(path, SynthWav(d[1], d[2]))
+            -- a cached file that is missing, cut short or corrupted (it plays as noise / not at all) is written again
+            local good = false
+            if typeof(isfile) == "function" and isfile(path) and typeof(readfile) == "function" then
+                local okr, raw = pcall(readfile, path)
+                good = okr and type(raw) == "string" and #raw == math.floor(d[1] * 24000) * 2 + 44 and string.sub(raw, 1, 4) == "RIFF"
             end
+            if not good then writefile(path, SynthWav(d[1], d[2])) end
             out[name] = getcustomasset(path)
         end)
     end
@@ -333,6 +356,39 @@ GGDM.Sounds = {
 GGDM.MusicTracks = {140722099430139, 140653878167561, 136162006160841, 139031824972373, 106915881220539, 119543588185580, 92558930509566}
 GGDM.MuffleVolume = 0.3
 
+-- accepts 123, "123", "rbxassetid://123" or a roblox.com link
+function GGDM.NormalizeSoundId(id)
+    if type(id) == "number" then return "rbxassetid://" .. math.floor(id) end
+    if type(id) ~= "string" then return nil end
+    id = id:match("^%s*(.-)%s*$")
+    if id == "" then return nil end
+    if id:match("^%d+$") then return "rbxassetid://" .. id end
+    local n = id:match("roblox%.com/.-[?&]id=(%d+)") or id:match("roblox%.com/library/(%d+)") or id:match("create%.roblox%.com/.-/(%d+)")
+    if n then return "rbxassetid://" .. n end
+    return id
+end
+
+-- GGDM:SetSound("Click", 12345) or GGDM:SetSound("Click", {Id = 12345, Volume = 1}); anything you leave out keeps its default
+-- (volume, pitch jitter, spacing and the synthesized fallback). Id = false / "" silences it.
+function GGDM:SetSound(name, v)
+    local base = GGDM.Sounds[name] or {}
+    local d = {}
+    for k, x in pairs(base) do d[k] = x end
+    d.Bad = nil
+    local raw = v
+    if type(v) == "table" then for k, x in pairs(v) do d[k] = x end; raw = v.Id; if raw == nil then raw = base.Id end
+    elseif v == nil then raw = base.Id end
+    if raw == false or raw == "" then d.Id = ""
+    else d.Id = GGDM.NormalizeSoundId(raw) or base.Id end
+    if d.Fallback ~= nil then d.Fallback = GGDM.NormalizeSoundId(d.Fallback) or base.Fallback end
+    if d.Volume == nil then d.Volume = 0.5 end
+    GGDM.Sounds[name] = d
+end
+
+-- UI sounds sit on top of the music: SfxGain scales every UI sound and the music dips to DuckAmount while a (non-trivial) UI sound plays.
+-- GGDM.SfxGain = 1.6 (louder / quieter UI sounds)   GGDM.DuckAmount = 0.55 (1 = never dip the music)
+GGDM.SfxGain, GGDM.DuckAmount = 1.6, 0.55
+GGDM._QuietSfx = {Hover = true, Tick = true, Type = true, Scroll = true, Focus = true}
 local lastPlayed = {}
 function GGDM:Play(name, speedMul, volMul)
     if GGDM.Muted or GGDM.Volume <= 0 then return end
@@ -345,14 +401,23 @@ function GGDM:Play(name, speedMul, volMul)
     pcall(function()
         local s = Instance.new("Sound")
         s.Name = "GGDM_Sfx"
-        s.SoundId = (d.Bad and d.Fallback) or d.Id
-        s.Volume = (d.Volume or 0.5) * (volMul or 1) * GGDM.Volume
+        local sid = GGDM.NormalizeSoundId((d.Bad and d.Fallback) or d.Id)
+        if not sid then s:Destroy() return end
+        s.SoundId = sid
+        s.Volume = math.min((d.Volume or 0.5) * (volMul or 1) * GGDM.Volume * (GGDM.SfxGain or 1), 10)
+        if GGDM.DuckMusic and d.Duck ~= false and not GGDM._QuietSfx[name] then pcall(GGDM.DuckMusic) end
         local jit = d.Jitter or 0.06                       -- small random pitch to avoid harsh repetition
         s.PlaybackSpeed = (d.Speed or 1) * (speedMul or 1) * (1 + (math.random() - 0.5) * 2 * jit)
         s.Parent = SoundService
         s:Play()
         s.Ended:Connect(function() s:Destroy() end)
         task.delay(5, function() if s.Parent then s:Destroy() end end)
+        -- an asset that never loads (deleted / moderated / no access) would stay silent forever: switch to the synthesized sound
+        if d.Fallback and not d.Bad and sid == d.Id then
+            task.delay(2.5, function()
+                pcall(function() if s.Parent and s.IsLoaded == false and s.TimeLength == 0 then d.Bad = true end end)
+            end)
+        end
     end)
 end
 local function Sfx(name, speedMul, volMul) GGDM:Play(name, speedMul, volMul) end
@@ -779,6 +844,19 @@ end
 -- GGDM.ResolveAudio(src, cb): cb(soundId, assetId) -- src: asset id / rbxassetid:// / roblox.com link / raw link (mp3, ogg, wav...)
 -- Raw links are downloaded to GGDM/cache and played through getcustomasset (needs writefile + getcustomasset).
 local AudCache = {}
+function GGDM.AudioCachePath(v)
+    local low = v:lower()
+    local ext = low:match("%.(mp3)") or low:match("%.(ogg)") or low:match("%.(wav)") or low:match("%.(flac)") or "mp3"
+    return "GGDM/cache/aud_" .. Djb(v) .. "." .. ext
+end
+-- GGDM.ForgetAudio(link): deletes the file that was downloaded for a link (used when a track is removed from the library)
+function GGDM.ForgetAudio(v)
+    if type(v) ~= "string" or not v:match("^https?://") then return false end
+    AudCache[v] = nil
+    local path = GGDM.AudioCachePath(v)
+    if FS.Supported() and FS.Exists(path) then FS.Delete(path); return true end
+    return false
+end
 function GGDM.ResolveAudio(src, cb)
     local kind, v = ParseAudio(src)
     if kind == "id" then return cb("rbxassetid://" .. v, v) end
@@ -789,11 +867,9 @@ function GGDM.ResolveAudio(src, cb)
             warn("[GGDM] executor lacks getcustomasset/writefile; cannot load audio from links")
             return cb(nil)
         end
-        local low = v:lower()
-        local ext = low:match("%.(mp3)") or low:match("%.(ogg)") or low:match("%.(wav)") or low:match("%.(flac)") or "mp3"
         FS.MakeFolder("GGDM")
         FS.MakeFolder("GGDM/cache")
-        local path = "GGDM/cache/aud_" .. Djb(v) .. "." .. ext
+        local path = GGDM.AudioCachePath(v)
         if not FS.Exists(path) then
             local body = HttpGetRaw(v)
             if not body or #body < 64 or body:sub(1, 1) == "<" then
@@ -1037,6 +1113,7 @@ function GGDM:CreateWindow(cfg)
         GGDM.Lang = ResolveLocale(want or "en") or "en"
     end
     self.Opened, self.Destroyed = false, false
+    self:_LoadViz()
     self.Tabs, self.Connections, self.Steppers, self.Scaled = {}, {}, {}, {}
     self.AllTabs, self.AllElements, self.TabCbs = {}, {}, {}
     if GGDM._ConfigInit then GGDM._ConfigInit(self) end
@@ -1053,7 +1130,9 @@ function GGDM:CreateWindow(cfg)
     local wa = cfg.Transparency
     if type(wa) ~= "number" then wa = (cfg.Transparent == false) and 0 or 0.1 end
     self.WinAlpha = math.clamp(wa, 0, GGDM.MaxWindowAlpha)
-    if cfg.Sounds then for k, v in pairs(cfg.Sounds) do GGDM.Sounds[k] = v end end
+    if cfg.Sounds then for k, v in pairs(cfg.Sounds) do GGDM:SetSound(k, v) end end
+    if type(cfg.SfxGain) == "number" then GGDM.SfxGain = math.clamp(cfg.SfxGain, 0, 6) end
+    if cfg.DuckMusic == false then GGDM.DuckAmount = 1 elseif type(cfg.DuckMusic) == "number" then GGDM.DuckAmount = math.clamp(cfg.DuckMusic, 0, 1) end
 
     local env = GetEnv()
     if env.GGDM_Active and env.GGDM_Active.Destroy then
@@ -1711,7 +1790,7 @@ function GGDM:CreateWindow(cfg)
         end
         for i, b in ipairs(VisBars) do
             local d = math.abs(i - 10.5) / 9.5                 -- 0 at the centre, 1 at the edges
-            local v = self:_VizAt(d * 0.25)
+            local v = self:_VizAt(d * 0.08)
             local n = math.noise(i * 0.5, t * 2.8) + 0.5
             local h = 3 + v * (0.6 + 0.4 * n) * 26 * (1 - d * 0.35) + self.Pulse * 3
             b.Size = UDim2.fromOffset(4, math.clamp(h, 3, 26))
@@ -1959,7 +2038,7 @@ function Win:_BuildStardust(count)
         end
         for i, b in ipairs(bars) do
             local d = math.abs((i - 0.5) / N - 0.5) * 2          -- 0 at the centre, 1 at the edges
-            local v = self:_VizAt(d * 0.3)                       -- the centre leads, the edges follow a moment later
+            local v = self:_VizAt(d * 0.1)                       -- the centre leads, the edges follow a moment later
             local n = math.noise(i * 0.37, t * 2.6) + 0.5
             local n2 = 0.5 + 0.5 * math.sin(t * (3 + i % 5) + i)
             local target = 3 + v * (0.55 + 0.45 * n) * (0.75 + 0.25 * n2) * (1 - d * 0.45) * 235 + pulse * 18 * (1 - d)
@@ -2308,8 +2387,10 @@ function Win:_BuildMusic(cfg)
             if not table.find(self.Tracks, e) then return done(false, "Track not found") end
             local old = e.Key
             if not e.Custom then self.Removed[old] = true; self.Edits[old] = nil; e.Custom = true end
+            local oldSrc, oldId = e.Src, e.Id
             e.Key, e.Src, e.Sound = v, v, sound
             e.Id = kind == "id" and v or nil
+            if not oldId then self:_DropFile({}, oldSrc) end
             for _, p in ipairs(self.Playlists) do
                 for k, key in ipairs(p.Keys) do if key == old then p.Keys[k] = v end end
             end
@@ -2503,6 +2584,17 @@ function Win:_BuildMusic(cfg)
         self:_Fire()
     end
 
+    -- a track that came from a link has a downloaded copy in GGDM/cache: delete it when nothing else uses the same link
+    function M:_DropFile(e, srcOverride)
+        local src = srcOverride or e.Src
+        if e.Id or type(src) ~= "string" or not src:match("^https?://") then return end
+        for _, o in ipairs(self.Tracks) do if o ~= e and o.Src == src then return end end
+        task.delay(0.4, function()                                  -- after the player let go of the file
+            for _, o in ipairs(self.Tracks) do if o.Src == src then return end end
+            pcall(GGDM.ForgetAudio, src)
+        end)
+    end
+
     function M:RemoveTrack(i)
         local e = self.Tracks[i]
         if not e then return false end
@@ -2513,6 +2605,7 @@ function Win:_BuildMusic(cfg)
             if k then table.remove(p.Keys, k) end
         end
         table.remove(self.Tracks, i)
+        self:_DropFile(e)
         local h = {}
         for _, v in ipairs(self.History) do
             if v ~= i then h[#h + 1] = v > i and v - 1 or v end
@@ -2657,7 +2750,24 @@ function Win:_BuildMusic(cfg)
         Tween(self.Sound, on and 0.9 or 0.4, {Volume = self.Audible and self.Volume or 0}, QUAD)
     end
     function M:GetVolume() return self.Volume end
-    function M:Destroy() self.Token = self.Token + 1; self.Listeners = {}; pcall(function() self.Sound:Destroy() end) end
+    -- the music dips briefly while a UI sound plays so the UI sounds are always heard over it
+    M._duckTok = 0
+    local function Duck()
+        local amt = GGDM.DuckAmount or 1
+        if amt >= 1 or M.State ~= "playing" or not M.Audible then return end
+        M._duckTok = M._duckTok + 1
+        local tok = M._duckTok
+        Tween(M.Sound, 0.06, {Volume = M.Volume * amt}, QUAD)
+        task.delay(0.35, function()
+            if tok == M._duckTok and M.Sound.Parent then Tween(M.Sound, 0.5, {Volume = M.Audible and M.Volume or 0}, QUAD) end
+        end)
+    end
+    GGDM.DuckMusic = Duck
+    function M:Destroy()
+        self.Token = self.Token + 1; self.Listeners = {}
+        if GGDM.DuckMusic == Duck then GGDM.DuckMusic = nil end
+        pcall(function() self.Sound:Destroy() end)
+    end
 
     --------- initial library: cfg.MusicTracks (ids or {Id, Title, Artist}) + saved custom tracks ---------
     for _, t in ipairs(cfg.MusicTracks or GGDM.MusicTracks or {}) do M:AddTrack(t, nil, nil, nil, {Default = true}) end
@@ -2940,6 +3050,135 @@ function Win:_BuildVisualizer()
     local qStart = (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) and 2 or 3
     local QMAP = {low = 1, medium = 2, high = 3}
 
+    --==== settings panel (button next to the close button) ====--
+    local PW = 290
+    local Gear = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Theme.Surface3, BackgroundTransparency = 0.3,
+        BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -66, 0, 14), Size = UDim2.fromOffset(40, 40),
+        ZIndex = 20, Parent = Stage}, {Round()})
+    for i, kx in ipairs({0.3, 0.72, 0.45}) do                    -- "sliders" icon
+        local yy = 11 + (i - 1) * 9
+        Create("Frame", {Position = UDim2.fromOffset(10, yy), Size = UDim2.fromOffset(20, 2), BackgroundColor3 = Theme.Text, BorderSizePixel = 0,
+            ZIndex = 21, Parent = Gear}, {Corner(1)})
+        Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(10 + 20 * kx, yy + 1), Size = UDim2.fromOffset(7, 7),
+            BackgroundColor3 = Theme.Text, BorderSizePixel = 0, ZIndex = 22, Parent = Gear}, {Round()})
+    end
+    local Panel = Create("CanvasGroup", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 70), Size = UDim2.fromOffset(PW, 300),
+        BackgroundColor3 = Theme.Surface, BackgroundTransparency = 0.04, BorderSizePixel = 0, GroupTransparency = 1, Visible = false, Active = true,
+        ZIndex = 25, Parent = Stage}, {Corner(14), Stroke(Theme.Stroke, 1)})
+    Label({Text = "SETTINGS", Font = Fonts.Title, TextSize = 13, Position = UDim2.fromOffset(16, 8), Size = UDim2.new(1, -32, 0, 24), ZIndex = 26, Parent = Panel})
+    local Body = Create("ScrollingFrame", {BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -42),
+        CanvasSize = UDim2.fromOffset(0, 270), ScrollBarThickness = 3, ScrollBarImageColor3 = Theme.Stroke, ZIndex = 26, Parent = Panel})
+    local function PanelFit()
+        local h = Stage.AbsoluteSize.Y
+        if h > 0 then Panel.Size = UDim2.fromOffset(PW, math.clamp(h - 90, 160, 318)) end
+    end
+    PanelFit()
+    Stage:GetPropertyChangedSignal("AbsoluteSize"):Connect(PanelFit)
+
+    local syncs = {}
+    local function Save() self:_SaveViz() end
+    -- quality: Auto / High / Medium / Low
+    Label({Text = "Quality", Font = Fonts.Medium, TextSize = 12, Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -32, 0, 20), ZIndex = 27, Parent = Body})
+    local SegF = Create("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 22), Size = UDim2.new(1, -32, 0, 28), ZIndex = 27, Parent = Body})
+    local segs, sw = {}, (PW - 32 - 9) / 4
+    for i, op in ipairs({{"auto", "Auto"}, {"high", "High"}, {"medium", "Medium"}, {"low", "Low"}}) do
+        local b = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Theme.Surface3, BorderSizePixel = 0,
+            Position = UDim2.fromOffset((i - 1) * (sw + 3), 0), Size = UDim2.fromOffset(sw, 28), ZIndex = 28, Parent = SegF}, {Corner(8)})
+        local l = Label({Text = op[2], Font = Fonts.Medium, TextSize = 11, TextXAlignment = CENTER, Size = UDim2.fromScale(1, 1), ZIndex = 29, Parent = b})
+        segs[op[1]] = {B = b, L = l}
+        b.MouseEnter:Connect(function() Sfx("Hover") end)
+        b.MouseButton1Click:Connect(function()
+            Sfx("Click")
+            self:SetVisualizer({Quality = op[1]})
+            for k, sg in pairs(segs) do
+                local on = k == op[1]
+                Tween(sg.B, 0.15, {BackgroundColor3 = on and Theme.Accent or Theme.Surface3})
+                sg.L.TextColor3 = on and Theme.White or Theme.SubText
+            end
+            Save()
+        end)
+    end
+    syncs[#syncs + 1] = function()
+        local q = self.VizQuality or "auto"
+        for k, sg in pairs(segs) do
+            local on = k == q
+            sg.B.BackgroundColor3 = on and Theme.Accent or Theme.Surface3
+            sg.L.TextColor3 = on and Theme.White or Theme.SubText
+        end
+    end
+
+    -- sensitivity slider
+    Label({Text = "Sensitivity", Font = Fonts.Medium, TextSize = 12, Position = UDim2.fromOffset(16, 60), Size = UDim2.new(1, -90, 0, 20), ZIndex = 27, Parent = Body})
+    local SensL = Label({Text = "1.00x", NoTr = true, Font = Fonts.Mono, TextSize = 11, TextColor3 = Theme.SubText, TextXAlignment = RIGHT,
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 60), Size = UDim2.fromOffset(60, 20), ZIndex = 27, Parent = Body})
+    local SensB = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 82),
+        Size = UDim2.new(1, -32, 0, 24), ZIndex = 27, Parent = Body})
+    local SensT = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 6),
+        BackgroundColor3 = Theme.Surface3, BorderSizePixel = 0, ZIndex = 28, Parent = SensB}, {Round()})
+    local SensF = Create("Frame", {Size = UDim2.fromScale(0.3, 1), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, ZIndex = 29, Parent = SensT}, {Round()})
+    local SensK = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.3, 0.5), Size = UDim2.fromOffset(14, 14),
+        BackgroundColor3 = Theme.White, BorderSizePixel = 0, ZIndex = 30, Parent = SensT}, {Round()})
+    local function ShowSens()
+        local v = math.clamp(self.VizSensitivity or 1, 0.2, 3)
+        local f = (v - 0.2) / 2.8
+        SensF.Size, SensK.Position = UDim2.fromScale(f, 1), UDim2.fromScale(f, 0.5)
+        SensL.Text = string.format("%.2fx", v)
+    end
+    self:_BindDrag(SensB, nil, function(pos)
+        local w = SensT.AbsoluteSize.X
+        if w <= 0 then return end
+        local f = math.clamp((pos.X - SensT.AbsolutePosition.X) / w, 0, 1)
+        self:SetVisualizer({Sensitivity = math.floor((0.2 + f * 2.8) * 20 + 0.5) / 20})
+        ShowSens()
+    end, function() Sfx("Tick", 1) end, function() Sfx("Tick", 1.1); Save() end)
+    syncs[#syncs + 1] = ShowSens
+
+    -- switches
+    local function Switch(y, text, get, set)
+        local row = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(16, y),
+            Size = UDim2.new(1, -32, 0, 30), ZIndex = 27, Parent = Body})
+        Label({Text = text, Font = Fonts.Medium, TextSize = 12, Size = UDim2.new(1, -54, 1, 0), ZIndex = 28, Parent = row})
+        local track = Create("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(40, 22),
+            BackgroundColor3 = Theme.Surface3, BorderSizePixel = 0, ZIndex = 28, Parent = row}, {Round()})
+        local knob = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(16, 16),
+            BackgroundColor3 = Theme.White, BorderSizePixel = 0, ZIndex = 29, Parent = track}, {Round()})
+        local function Paint(anim)
+            local on = get()
+            local goal = {BackgroundColor3 = on and Theme.Accent or Theme.Surface3}
+            local kg = {Position = UDim2.new(0, on and 21 or 3, 0.5, 0)}
+            if anim then Tween(track, 0.2, goal); Tween(knob, 0.25, kg, QUINT)
+            else track.BackgroundColor3, knob.Position = goal.BackgroundColor3, kg.Position end
+        end
+        row.MouseEnter:Connect(function() Sfx("Hover") end)
+        row.MouseButton1Click:Connect(function() set(not get()); Sfx("Toggle"); Paint(true); Save() end)
+        syncs[#syncs + 1] = function() Paint(false) end
+    end
+    local function FxGet(k) return function() return Fx(k) end end
+    local function FxSet(k) return function(v) self:SetVisualizer({[k] = v}); ApplyQuality() end end
+    Switch(116, "Auto detect", function() return self.VizAuto ~= false end, function(v) self:SetVisualizer({AutoDetect = v}) end)
+    Switch(148, "ASCII water", FxGet("Ascii"), FxSet("Ascii"))
+    Switch(180, "Stars & dust", FxGet("Stars"), FxSet("Stars"))
+    Switch(212, "Meteors", FxGet("Meteors"), FxSet("Meteors"))
+    Switch(244, "Glow & flash", FxGet("Glow"), FxSet("Glow"))
+
+    function SetPanel(on)
+        on = on and true or false
+        if on == (panelOpen or false) then return end
+        panelOpen = on
+        if on then
+            for _, f in ipairs(syncs) do f() end
+            Panel.Position, Panel.GroupTransparency, Panel.Visible = UDim2.new(1, -18, 0, 78), 1, true
+            Tween(Panel, 0.3, {Position = UDim2.new(1, -18, 0, 70), GroupTransparency = 0})
+        else
+            Tween(Panel, 0.2, {Position = UDim2.new(1, -18, 0, 78), GroupTransparency = 1}, QUINT, IN)
+            task.delay(0.22, function() if not panelOpen then Panel.Visible = false end end)
+        end
+        Tween(Gear, 0.2, {BackgroundTransparency = on and 0 or 0.3, BackgroundColor3 = on and Theme.Accent or Theme.Surface3})
+    end
+    Gear.MouseEnter:Connect(function() Sfx("Hover"); if not panelOpen then Tween(Gear, 0.2, {BackgroundTransparency = 0}) end end)
+    Gear.MouseLeave:Connect(function() if not panelOpen then Tween(Gear, 0.2, {BackgroundTransparency = 0.3}) end end)
+    Gear.MouseButton1Click:Connect(function() Sfx("Click"); SetPanel(not panelOpen) end)
+
     -- animation
     local acc = 0
     self:_Step(function(dt)
@@ -2955,8 +3194,8 @@ function Win:_BuildVisualizer()
             if qT >= 1 then
                 local fps = qN / qT
                 qT, qN, qCool = 0, 0, qCool - 1
-                if fps < 32 and QL > 1 and qCool <= 0 then ApplyQuality(QL - 1); qCool, qGood = 2, 0
-                elseif fps > 54 then
+                if fps < 24 and QL > 1 and qCool <= 0 then ApplyQuality(QL - 1); qCool, qGood = 2, 0
+                elseif fps > 50 then
                     qGood = qGood + 1
                     if qGood >= 6 and QL < 3 and qCool <= 0 then ApplyQuality(QL + 1); qCool, qGood = 4, 0 end
                 else qGood = 0 end
@@ -2970,7 +3209,7 @@ function Win:_BuildVisualizer()
         if doBars then
         for i = 1, VIZ_N do
             local d = math.abs(i - (VIZ_N + 1) / 2) / ((VIZ_N - 1) / 2)     -- 0 centre .. 1 edges
-            local v = self:_VizAt(d * 0.5)
+            local v = self:_VizAt(d * 0.1)
             -- per-bar jitter (fast, uncorrelated between bars) gives the spiky, angular look; the shared beat history keeps the wave flowing
             local nj = math.noise(i * 0.83, t * 6.5) + 0.5
             local n = 0.35 + 0.9 * math.clamp(nj, 0, 1) ^ 1.4 + 0.25 * (math.noise(i * 0.07, t * 1.2) + 0.5)
@@ -3144,9 +3383,11 @@ function Win:_BuildVisualizer()
         end
     end)
     self:_Conn(UserInputService.InputBegan, function(input, gp)
-        if self.VizOpen and input.KeyCode == Enum.KeyCode.Escape then self:CloseVisualizer() end
+        if self.VizOpen and input.KeyCode == Enum.KeyCode.Escape then
+            if panelOpen then SetPanel(false) else self:CloseVisualizer() end
+        end
     end)
-    self._Viz = {Ov = Ov, Stage = Stage, Scale = St, Hint = Hint}
+    self._Viz = {Ov = Ov, Stage = Stage, Scale = St, Hint = Hint, SetPanel = SetPanel, IsPanelOpen = function() return panelOpen end}
     return self._Viz
 end
 
@@ -3171,6 +3412,7 @@ function Win:CloseVisualizer(quick)
     local V = self._Viz
     if not V or not self.VizOpen then return end
     self.VizOpen = false
+    if V.SetPanel then pcall(V.SetPanel, false) end
     if quick then V.Ov.Visible = false; V.Ov.GroupTransparency = 1 return end
     Tween(V.Ov, 0.3, {GroupTransparency = 1}, QUINT, IN)
     Tween(V.Scale, 0.3, {Scale = 1.05}, QUINT, IN)
@@ -3988,6 +4230,7 @@ function Win:_Preload(done)
         items[#items + 1] = s
     end
     for _, d in pairs(GGDM.Sounds) do
+        d.Id = GGDM.NormalizeSoundId(d.Id) or d.Id
         if type(d.Id) == "string" and string.sub(d.Id, 1, 11) == "rbxassetid:" then Add(d.Id) end
     end
     local first = self.Music and self.Music.Tracks[1]
@@ -5498,7 +5741,9 @@ function Container:AddCode(cfg)
     cfg = cfg or {}
     local code = tostring(cfg.Code or "")
     local lang = string.lower(cfg.Language or "lua")
-    local maxH = cfg.Height or 240
+    local maxH = cfg.Height                                   -- optional cap for the collapsed box
+    local limit = cfg.CollapseLines or 30                     -- longer scripts start collapsed with a MORE / LESS button
+    local expanded = cfg.Expanded == true
     local showNums = cfg.LineNumbers ~= false
     local Card, Outer = self:_Card(0, true, cfg.Title, cfg.Tooltip)
     local Inner = Create("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AUTO_Y, BackgroundTransparency = 1,
@@ -5529,12 +5774,35 @@ function Container:AddCode(cfg)
         TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = false, Position = UDim2.fromOffset(10, 10),
         Size = UDim2.fromOffset(10, 10), AutomaticSize = Enum.AutomaticSize.XY, Parent = Scroll})
 
-    local function Refresh()
+    -- MORE / LESS footer (only for code longer than `limit` lines)
+    local MoreKey, MoreFace = KeyCap({Size = UDim2.new(1, 0, 0, 30), Radius = 7, Depth = 3, LayoutOrder = 3, Parent = Inner})
+    MoreKey.Visible = false
+    local MoreLbl = Label({Text = "MORE", Font = Fonts.Mono, TextSize = 11, TextColor3 = Theme.AccentLight, TextXAlignment = CENTER,
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 10, 0.5, 0), Size = UDim2.new(1, -60, 1, 0), Parent = MoreFace})
+    local MoreIcon = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, -50, 0.5, 0),
+        Size = UDim2.fromOffset(16, 16), BackgroundTransparency = 1, Parent = MoreFace})
+    BarIcon(MoreIcon, 8, 2, Theme.AccentLight, 45, UDim2.new(0.5, -2.5, 0.5, 0))
+    BarIcon(MoreIcon, 8, 2, Theme.AccentLight, -45, UDim2.new(0.5, 2.5, 0.5, 0))
+    local nLines = 1
+    local function Refresh(anim)
         local tb = CodeL.TextBounds
-        Box.Size = UDim2.new(1, 0, 0, math.clamp(tb.Y + 20, 44, maxH))
+        local full = tb.Y + 20
+        local h = full
+        local long = nLines > limit
+        if long and not expanded then
+            h = math.min(full, (tb.Y / math.max(nLines, 1)) * limit + 20)
+        end
+        if maxH and not (long and expanded) then h = math.min(h, maxH) end
+        h = math.max(44, h)
+        if anim then Tween(Box, 0.4, {Size = UDim2.new(1, 0, 0, h)}, QUINT)
+        else Box.Size = UDim2.new(1, 0, 0, h) end
         Scroll.CanvasSize = UDim2.fromOffset(tb.X + 24, tb.Y + 20)
+        MoreKey.Visible = long
+        if long then
+            MoreLbl.Text = expanded and Tr("LESS") or (Tr("MORE") .. "  +" .. (nLines - limit))
+        end
     end
-    CodeL:GetPropertyChangedSignal("TextBounds"):Connect(Refresh)
+    CodeL:GetPropertyChangedSignal("TextBounds"):Connect(function() Refresh(false) end)
     Scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
         Nums.Position = UDim2.fromOffset(0, 10 - Scroll.CanvasPosition.Y)
     end)
@@ -5542,13 +5810,22 @@ function Container:AddCode(cfg)
         code = tostring(c or "")
         CodeL.Text = (lang == "lua" or lang == "luau") and GGDM.Highlight(code) or Esc(code)
         local lines = select(2, code:gsub("\n", "\n")) + 1
+        nLines = lines
+        if lines <= limit then expanded = false end
         local t = table.create(lines)
         for i = 1, lines do t[i] = tostring(i) end
         Nums.Text = table.concat(t, "\n")
-        task.defer(Refresh)
+        task.defer(Refresh, false)
     end
     SetCode(code)
 
+    MoreKey.MouseButton1Click:Connect(function()
+        expanded = not expanded
+        Tween(MoreIcon, 0.35, {Rotation = expanded and 180 or 0}, BACK)
+        if not expanded then Tween(Scroll, 0.4, {CanvasPosition = Vector2.new(0, 0)}, QUINT) end
+        Refresh(true)
+    end)
+    MoreIcon.Rotation = expanded and 180 or 0
     CopyKey.Visible = cfg.CanCopied ~= false
     CopyKey.MouseButton1Click:Connect(function()
         local clip = setclipboard or toclipboard
@@ -5958,6 +6235,8 @@ function Win:ListConfigs()
 end
 
 function Win:SetVolume(v) GGDM.Volume = math.clamp(v, 0, 1) end
+function Win:SetSfxGain(v) GGDM.SfxGain = math.clamp(tonumber(v) or 1.6, 0, 6) end
+function Win:SetMusicDuck(v) GGDM.DuckAmount = v == false and 1 or math.clamp(tonumber(v) or 0.55, 0, 1) end
 function Win:SetMuted(v) GGDM.Muted = v and true or false end
 -- bind the Sound that is playing music so the beat/visualizer follows the real music (unbound = idle)
 function Win:SetBeatSource(sound) self.BeatSound = sound end
@@ -5967,8 +6246,29 @@ function Win:SetVisualizer(o)
     if o.Sensitivity ~= nil then self.VizSensitivity = math.clamp(tonumber(o.Sensitivity) or 1, 0.2, 3) end
     if o.AutoDetect ~= nil then self.VizAuto = o.AutoDetect and true or false end
     if o.Quality ~= nil then self.VizQuality = (o.Quality == "low" or o.Quality == "medium" or o.Quality == "high") and o.Quality or "auto" end
+    self.VizFx = self.VizFx or {}
+    for _, k in ipairs({"Ascii", "Stars", "Meteors", "Glow"}) do      -- single effects on / off
+        if o[k] ~= nil then self.VizFx[k] = o[k] and true or false end
+    end
 end
-function Win:GetVisualizer() return {Sensitivity = self.VizSensitivity or 1, AutoDetect = self.VizAuto ~= false, Quality = self.VizQuality or "auto"} end
+function Win:GetVisualizer()
+    local fx = self.VizFx or {}
+    return {Sensitivity = self.VizSensitivity or 1, AutoDetect = self.VizAuto ~= false, Quality = self.VizQuality or "auto",
+        Ascii = fx.Ascii ~= false, Stars = fx.Stars ~= false, Meteors = fx.Meteors ~= false, Glow = fx.Glow ~= false}
+end
+-- the settings panel of the full-screen visualizer remembers its choices (needs writefile)
+function Win:_SaveViz()
+    if not FS.Supported() then return end
+    FS.MakeFolder(self.ConfigFolder)
+    FS.Write(self.ConfigFolder .. "/_viz.json", HttpService:JSONEncode(self:GetVisualizer()))
+end
+function Win:_LoadViz()
+    if not FS.Supported() then return end
+    local raw = FS.Read(self.ConfigFolder .. "/_viz.json")
+    if not raw then return end
+    local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
+    if ok and type(d) == "table" then self:SetVisualizer(d) end
+end
 
 --==================== Language API ====================--
 function Win:_SaveLang()
@@ -6058,8 +6358,17 @@ function Win:SetTheme(spec)
     ApplyPalette(pal)
     self.ThemeName, self.AccentColor, self.Accent2Color = name, nil, nil
     RecolorTree(self.Gui)
+    self:_ThemeSweep()
     self:_SaveTheme()
     return true
+end
+-- tweens that were still running during a switch finish with the old colours: one more pass shortly after the last switch fixes them
+function Win:_ThemeSweep()
+    self._sweepTok = (self._sweepTok or 0) + 1
+    local tok = self._sweepTok
+    task.delay(0.8, function()
+        if tok == self._sweepTok and not self.Destroyed then pcall(RecolorTree, self.Gui, true) end
+    end)
 end
 
 -- change only the accent (background/surfaces unchanged); accent2 omitted = computed automatically
@@ -6075,6 +6384,7 @@ function Win:SetAccent(color, accent2)
         if not p then return end
         ApplyPalette(AccentSet(p[1], p[2]))
         RecolorTree(self.Gui)
+        self:_ThemeSweep()
         self:_SaveTheme()
     end
     run()
@@ -7871,7 +8181,7 @@ local EXTRA = {
     ko = {["Locked"] = "잠김", ["This tab is Empty"] = "이 탭은 비어 있습니다", ["Anonymous"] = "익명"},
 }
 local KS2 = {
-    th2 = {["Double tap anywhere to leave"] = "แตะสองครั้งที่ไหนก็ได้เพื่อออก", ["No key link available"] = "ไม่มีลิงก์รับคีย์", ["Key required"] = "ต้องใช้คีย์", ["KEY SYSTEM"] = "ระบบคีย์", ["Edit the name, artist and sound ID of this track"] = "แก้ชื่อเพลง ศิลปิน และไอดีเสียง", ["Sound ID or link"] = "ไอดีเสียงหรือลิงก์",
+    th2 = {["MORE"] = "ดูเพิ่ม", ["LESS"] = "ย่อกลับ", ["SETTINGS"] = "ตั้งค่า", ["Quality"] = "คุณภาพ", ["Auto"] = "อัตโนมัติ", ["High"] = "สูง", ["Medium"] = "กลาง", ["Low"] = "ต่ำ", ["Sensitivity"] = "ความไว", ["Auto detect"] = "ตรวจจับอัตโนมัติ", ["ASCII water"] = "น้ำ ASCII", ["Stars & dust"] = "ดาวและฝุ่น", ["Meteors"] = "ดาวตก", ["Glow & flash"] = "แสงเรืองและแฟลช", ["Double tap anywhere to leave"] = "แตะสองครั้งที่ไหนก็ได้เพื่อออก", ["No key link available"] = "ไม่มีลิงก์รับคีย์", ["Key required"] = "ต้องใช้คีย์", ["KEY SYSTEM"] = "ระบบคีย์", ["Edit the name, artist and sound ID of this track"] = "แก้ชื่อเพลง ศิลปิน และไอดีเสียง", ["Sound ID or link"] = "ไอดีเสียงหรือลิงก์",
         ["Sound ID updated"] = "อัปเดตไอดีเสียงแล้ว", ["Track not found"] = "ไม่พบเพลง", ["TRACKS"] = "เพลง", ["PLAYLISTS"] = "เพลย์ลิสต์",
         ["+ PLAYLIST"] = "+ เพลย์ลิสต์", ["+ FOLDER"] = "+ โฟลเดอร์", ["PLAY"] = "เล่น", ["Name"] = "ชื่อ", ["Cancel"] = "ยกเลิก",
         ["Create"] = "สร้าง", ["Playlist %d"] = "เพลย์ลิสต์ %d", ["Folder %d"] = "โฟลเดอร์ %d", ["%d playlists"] = "%d เพลย์ลิสต์",
