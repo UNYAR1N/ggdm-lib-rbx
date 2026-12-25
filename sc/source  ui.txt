@@ -1306,9 +1306,11 @@ function GGDM:CreateWindow(cfg)
     do
         local HN, hist, head, acc = 180, {}, 1, 0
         for i = 1, HN do hist[i] = 0 end
-        self._VizAt = function(_, delay)
-            local k = math.clamp(math.floor(delay * 60 + 0.5), 0, HN - 1)
-            return hist[(head - k - 1) % HN + 1]
+        self._VizAt = function(_, delay)                     -- interpolated between frames, so neighbouring bars join smoothly
+            local kf = math.clamp(delay * 60, 0, HN - 2)
+            local k = math.floor(kf)
+            local a, b = hist[(head - k - 1) % HN + 1], hist[(head - k - 2) % HN + 1]
+            return a + (b - a) * (kf - k)
         end
         self:_Step(function(dt)
             acc = acc + dt
@@ -1334,12 +1336,12 @@ function GGDM:CreateWindow(cfg)
     local TrackL, TitleL
     if M then
         local Ctl = Create("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0),
-            Size = UDim2.fromOffset(416, 32), BackgroundTransparency = 1, Parent = BottomBar},
+            Size = UDim2.fromOffset(434, 32), BackgroundTransparency = 1, Parent = BottomBar},
             {Create("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
                 SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Right,
                 VerticalAlignment = Enum.VerticalAlignment.Center})})
         local Info = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
-            Size = UDim2.fromOffset(132, 32), LayoutOrder = 1, Parent = Ctl})
+            Size = UDim2.fromOffset(114, 32), LayoutOrder = 1, Parent = Ctl})
         TitleL = Label({Text = "", NoTr = true, Font = Fonts.Medium, TextSize = 11, TextXAlignment = RIGHT, TextTruncate = TRUNC,
             Position = UDim2.fromOffset(0, 3), Size = UDim2.new(1, 0, 0, 14), Parent = Info})
         TrackL = Label({Text = "", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText, TextXAlignment = RIGHT,
@@ -1384,6 +1386,14 @@ function GGDM:CreateWindow(cfg)
             Rect(ListI, 4, 2 + r * 4, 10, 2, Theme.Text)
         end
         ListK.MouseButton1Click:Connect(function() self:ToggleMusicLibrary() end)
+        -- full-screen visualizer button: four corner brackets
+        local FsK, FsI = IconKey(8)
+        for _, c in ipairs({{0, 0, 1, 1}, {1, 0, -1, 1}, {0, 1, 1, -1}, {1, 1, -1, -1}}) do
+            local x, y = c[1] * 14, c[2] * 14
+            Rect(FsI, c[3] == 1 and x or x - 5, c[4] == 1 and y or y - 2, 5, 2, Theme.Text)
+            Rect(FsI, c[3] == 1 and x or x - 2, c[4] == 1 and y or y - 5, 2, 5, Theme.Text)
+        end
+        FsK.MouseButton1Click:Connect(function() self:ToggleVisualizer() end)
 
         local Vol = Create("TextButton", {Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(78, 30),
             BackgroundTransparency = 1, LayoutOrder = 6, Parent = Ctl})
@@ -1620,38 +1630,52 @@ function GGDM:CreateWindow(cfg)
     --================ Input ================--
 
     --================ Per-frame ================--
-    local beatCount, beatAvg, beatCool, level = 0, 0, 0, 0   -- beats come only from real music (BeatSound)
-    local agcPeak, agcAvg = 0.3, 0                              -- auto-gain: loud / heavily compressed tracks still show movement
+    local beatCount, beatCool, level = 0, 0, 0                -- beats come only from real music (BeatSound)
+    -- AutoDetect: the analyser learns every track (loudness average / peak / how much it breathes) and re-scales itself, so quiet
+    -- songs are as lively as loud, heavily compressed ones. Window:SetVisualizer({Sensitivity = 1, AutoDetect = true})
+    local an = {avg = 0, peak = 1, fast = 0, slow = 0, id = nil, learn = 1.5, crest = 2}
     local fpsAcc, fpsFrames = 0, 0
     local lastSel
     local launchS = 1
     self:_Step(function(dt)
         local t = os.clock()
-        local snd, loud = self.BeatSound, 0
+        local snd = self.BeatSound
+        local shape = 0
+        local sens = math.clamp(self.VizSensitivity or 1, 0.2, 3)
         if snd and snd.Parent and snd.IsPlaying then
-            loud = math.clamp(snd.PlaybackLoudness / 400, 0, 1.5)
-            beatAvg = Damp(beatAvg, loud, 3, dt)
-            beatCool = beatCool - dt
-            if beatCool <= 0 and loud > 0.12 and loud > beatAvg * 1.3 then
-                beatCool = 0.28
-                self.Pulse = 1
-                beatCount = beatCount + 1
-                if beatCount % 2 == 0 and not self.Destroyed then BeatRing() end
+            local L = math.clamp(snd.PlaybackLoudness, 0, 4000)            -- raw, no fixed ceiling: loud tracks are not clipped
+            if snd.SoundId ~= an.id then                                    -- new track: forget the old statistics and learn fast
+                an.id, an.avg, an.peak, an.fast, an.slow, an.learn = snd.SoundId, L, math.max(L, 1), L, L, 1.5
+            end
+            an.learn = math.max(0, an.learn - dt)
+            local boost = an.learn > 0 and 4 or 1
+            an.fast = Damp(an.fast, L, 22, dt)
+            an.slow = Damp(an.slow, L, 5, dt)
+            an.avg = Damp(an.avg, L, 0.45 * boost, dt)                      -- long-term level (~2 s)
+            an.peak = math.max(L, an.peak * math.exp(-dt / (an.learn > 0 and 2 or 9)), 8)   -- recent peak (~9 s memory)
+            an.crest = Damp(an.crest, an.peak / math.max(an.avg, 1), 0.5, dt)  -- how dynamic the music is
+            if L > 2 then
+                local auto = self.VizAuto ~= false
+                local a = L / an.peak                                       -- absolute level against the recent peak
+                local w = auto and math.clamp((an.crest - 1.25) / 1.1, 0, 1) or 0.5   -- dynamic music: absolute, compressed: relative
+                local fl = an.avg * (0.6 + 0.37 * (1 - w))                  -- compressed tracks: only what rises above the average moves
+                local r = math.clamp((L - fl) / math.max(an.peak - fl, an.peak * 0.04), 0, 1)   -- movement around the average
+                local flux = math.max(0, an.fast - an.slow) / math.max(an.avg * 0.45 * w + an.avg * 0.04 * (1 - w), an.peak * 0.02, 1)
+                shape = w * (0.75 * a + 0.25 * r) + (1 - w) * (0.04 * a + 0.96 * r) + 0.3 * math.min(flux, 1)
+                shape = math.clamp(shape ^ 0.85 * sens, 0, 1.15)
+                beatCool = beatCool - dt
+                if beatCool <= 0 and flux > 0.4 and L > an.peak * 0.18 then
+                    beatCool = 0.22
+                    self.Pulse = math.clamp(0.55 + flux * 0.45, 0, 1) * math.min(sens, 1.5)
+                    beatCount = beatCount + 1
+                    if beatCount % 2 == 0 and not self.Destroyed then BeatRing() end
+                end
             end
         else
-            beatAvg = 0
+            an.avg = Damp(an.avg, 0, 2, dt)
+            an.fast, an.slow = 0, 0
         end
-        local shape = 0
-        if loud > 0.01 then
-            agcPeak = math.max(loud, agcPeak - dt * 0.05, 0.25)            -- recent peak, decays slowly
-            agcAvg = Damp(agcAvg, loud, 0.7, dt)                           -- slow running average
-            local floor_ = agcAvg * 0.6
-            local rel = math.clamp((loud - floor_) / math.max(agcPeak - floor_, 0.08), 0, 1)   -- movement around the average
-            shape = math.clamp(0.25 * (loud / agcPeak) + 0.75 * rel, 0, 1)
-        else
-            agcAvg = Damp(agcAvg, 0, 2, dt)
-        end
-        level = Damp(level, shape, shape > level and 34 or 14, dt)         -- fast attack, quick release
+        level = Damp(level, shape, shape > level and 40 or 15, dt)         -- fast attack, quick release
         self.Level = level
         self.Pulse = self.Pulse * math.exp(-dt * 7)
 
@@ -1734,7 +1758,13 @@ function GGDM:CreateWindow(cfg)
     end)
 
     self:_Conn(RunService.RenderStepped, function(dt)
-        for _, fn in ipairs(self.Steppers) do fn(dt) end
+        for _, fn in ipairs(self.Steppers) do
+            local ok, err = pcall(fn, dt)             -- one failing stepper must never freeze the rest of the UI
+            if not ok then
+                self._stepErr = self._stepErr or {}
+                if not self._stepErr[fn] then self._stepErr[fn] = true; warn("[GGDM] stepper error: " .. tostring(err)) end
+            end
+        end
     end)
 
     --================ Loader (preload assets before opening the UI) ================--
@@ -2646,6 +2676,510 @@ function Win:_BuildMusic(cfg)
         end
     end)
     self.Music = M
+end
+
+--==================== Full-screen visualizer ====================--
+-- Win:ToggleVisualizer([state]) / Win:OpenVisualizer() / Win:CloseVisualizer()  (button in the music controls, bottom right)
+local VIZ_N = 72                  -- number of bars in the full-screen visualizer
+local VIZ_W = 3                   -- bar width in pixels
+function Win:_BuildVisualizer()
+    local M = self.Music
+    local Ov = Create("CanvasGroup", {Name = "GGDM_FullViz", Position = UDim2.fromOffset(-100, -100), Size = UDim2.new(1, 200, 1, 200),
+        BackgroundColor3 = Color3.fromRGB(8, 8, 14), BorderSizePixel = 0, GroupTransparency = 1, Visible = false, Active = true,
+        ZIndex = 90, Parent = self.TopRoot})
+    -- (a UIGradient directly on a CanvasGroup tints everything inside it, so the gradient lives on a child frame)
+    Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = Ov},
+        {Grad({Color3.fromRGB(16, 12, 30), Color3.fromRGB(6, 6, 11)}, 90)})
+    local Stage = Create("Frame", {Position = UDim2.fromOffset(100, 100), Size = UDim2.new(1, -200, 1, -200), BackgroundTransparency = 1, Parent = Ov})
+    local St = Create("UIScale", {Scale = 1.06, Parent = Stage})
+    local CY = 0.4
+
+    -- double click / double tap anywhere = leave (sits behind the controls, so buttons and the seek bar still work)
+    local Catch = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+        ZIndex = 1, Parent = Stage})
+    local lastClick = -10
+    local SetPanel, panelOpen                                  -- settings panel (built further down)
+    Catch.MouseButton1Click:Connect(function()
+        if panelOpen then SetPanel(false) lastClick = -10 return end          -- a tap outside the settings panel just closes it
+        local now = os.clock()
+        if now - lastClick < 0.4 then lastClick = -10; Sfx("Click", 0.9); self:CloseVisualizer() else lastClick = now end
+    end)
+
+    -- stardust (drifts upward, speeds up and brightens with the beat)
+    local Stars = {}
+    for i = 1, 110 do
+        local sz = math.random() < 0.18 and 3 or (math.random() < 0.5 and 2 or 1)
+        Stars[i] = {F = Create("Frame", {Position = UDim2.fromScale(math.random(), math.random()), Size = UDim2.fromOffset(sz, sz),
+            BackgroundColor3 = Theme.White, BackgroundTransparency = 0.5, BorderSizePixel = 0, ZIndex = 2, Parent = Stage}, {Round()}),
+            X = math.random(), Y = math.random(), Sp = 0.008 + math.random() * 0.03, Ph = math.random() * 6.28, Sz = sz, D = math.random() * 1.6}
+    end
+
+    -- beat effects: soft colour flash over the screen, layered glow around the baseline
+    local BY = 0.52                                    -- baseline: the bars grow upward from here, the water hangs below
+    local Flash = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Accent, BackgroundTransparency = 1,
+        BorderSizePixel = 0, Parent = Stage})
+    local Glows = {}
+    for k, g in ipairs({{0.95, 0.5}, {0.8, 0.4}, {0.64, 0.3}, {0.48, 0.2}, {0.32, 0.12}}) do
+        Glows[k] = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, BY),
+            Size = UDim2.fromScale(g[1], g[2]), BackgroundColor3 = Theme.Accent, BackgroundTransparency = 1, BorderSizePixel = 0,
+            Parent = Stage}, {Round()})
+    end
+
+    -- bars grow upward from the baseline and fade out towards the left / right edge.
+    -- They all follow the same beat history, each one a moment later than its neighbour, so the pulse flows outward as one wave.
+    local Bars, Refl, Fade = {}, {}, {}
+    for i = 1, VIZ_N do
+        local x = (i - 0.5) / VIZ_N
+        local fade = 1 - math.clamp(math.min(x, 1 - x) / 0.24, 0, 1)        -- 0 in the middle .. 1 at the edges
+        fade = fade * fade * (3 - 2 * fade)
+        Fade[i] = fade
+        Bars[i] = Create("Frame", {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.06 + 0.88 * x, 0, BY, 0), Size = UDim2.new(0, VIZ_W, 0.01, 0),
+            BackgroundColor3 = Theme.Accent2, BackgroundTransparency = math.clamp(0.04 + fade * 0.96, 0, 1), BorderSizePixel = 0,
+            Visible = fade < 0.985, Parent = Stage}, {Corner(1)})
+    end
+    -- mirrored stars / dust (the water shows the sky)
+    local function Mirror(list, n, extra)
+        for i = 1, math.min(n, #list) do
+            local o = list[i]
+            o.R = Create("Frame", {Size = o.F.Size, BackgroundColor3 = o.F.BackgroundColor3, BackgroundTransparency = 1, BorderSizePixel = 0,
+                ZIndex = 2, Parent = Stage}, {Round()})
+        end
+    end
+    for _, o in ipairs(Stars) do o.Y = o.Y * BY end              -- stars live in the sky only
+
+    -- water surface: gradient of black with alpha (clear at the surface, deep dark at the bottom) + shimmering light streaks
+    -- (it reaches past the bottom edge, so there is no seam where it ends)
+    local WaterH = 0.34
+    local Water = Create("Frame", {Position = UDim2.fromScale(0, BY), Size = UDim2.fromScale(1, 1 - BY + 0.3), BackgroundColor3 = Color3.fromRGB(6, 6, 11),
+        BorderSizePixel = 0, Parent = Stage},
+        {Grad({Color3.fromRGB(6, 6, 11), Color3.fromRGB(6, 6, 11)}, 90, NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.08, 0.8), NumberSequenceKeypoint.new(0.25, 0.42),
+            NumberSequenceKeypoint.new(0.42, 0.12), NumberSequenceKeypoint.new(0.6, 0), NumberSequenceKeypoint.new(1, 0)}))})
+    Water:SetAttribute("GGDM_NoTheme", true)
+    -- ascii water: a grid of tiny characters (too small to read, you see the shape). It draws the mirrored bars, distorted by ripples,
+    -- plus drifting wave texture; characters get sparser and fainter with depth.
+    local QCap = 300                                   -- max columns of the ascii water (quality level)
+    local AR, AC, ASize = 22, 200, 6
+    local Ramp = {" ", ".", ".", ":", "-", "=", "+", "*"}
+    local Rows, Glints = {}, {}
+    local function RowLabel(r, color, z)
+        return Create("TextLabel", {BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = ASize, Text = "", TextColor3 = color,
+            TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, RichText = false, BorderSizePixel = 0,
+            ZIndex = z, Size = UDim2.new(1, 0, WaterH / AR, 0), Position = UDim2.fromScale(0, BY + WaterH * (r - 1) / AR + 0.004), Parent = Stage})
+    end
+    for r = 1, AR do
+        Rows[r] = RowLabel(r, Theme.Accent2, 1)          -- the water body
+        Glints[r] = RowLabel(r, Theme.White, 2)          -- bright light reflections on top (stars, wave sparkles)
+    end
+    local function AsciiLayout()
+        local ab = Stage.AbsoluteSize
+        if ab.X <= 0 or ab.Y <= 0 then return end
+        ASize = math.clamp(math.floor(ab.Y * WaterH / AR * 0.9), 4, 6)          -- tiny: you see shapes, not letters
+        local cap = QCap > 0 and QCap or 60
+        ASize = math.max(ASize, math.ceil(ab.X * 0.94 / (cap * 0.56)))
+        AC = math.clamp(math.floor(ab.X * 0.94 / (ASize * 0.56)), 40, cap)
+        for r = 1, AR do Rows[r].TextSize = ASize; Glints[r].TextSize = ASize end
+    end
+    AsciiLayout()
+    Stage:GetPropertyChangedSignal("AbsoluteSize"):Connect(AsciiLayout)
+    local asciiAcc = 0
+    -- baseline: soft light line, brightest in the middle, fading to nothing to the left and right
+    local Line = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, BY), Size = UDim2.new(0.92, 0, 0, 2),
+        BackgroundColor3 = Theme.White, BackgroundTransparency = 0.3, BorderSizePixel = 0, ZIndex = 3, Parent = Stage},
+        {Grad({Theme.Accent2, Theme.White, Theme.Accent2}, 0, NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, 0.5),
+            NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(0.7, 0.5), NumberSequenceKeypoint.new(1, 1)}))})
+
+    -- dust (slow drifting specks, parallax)
+    local Dust = {}
+    for i = 1, 45 do
+        local sz = math.random(2, 5)
+        Dust[i] = {F = Create("Frame", {Position = UDim2.fromScale(math.random(), math.random() * BY), Size = UDim2.fromOffset(sz, sz),
+            BackgroundColor3 = Theme.AccentLight, BackgroundTransparency = 0.85, BorderSizePixel = 0, ZIndex = 2, Parent = Stage}, {Round()}),
+            X = math.random(), Y = math.random() * BY, Vx = (math.random() - 0.3) * 0.012 * (sz / 3), Vy = (math.random() - 0.5) * 0.004, Ph = math.random() * 6.28, D = math.random() * 1.8}
+    end
+
+    -- meteors: gradient tail (clear -> bright), glowing head, eased fade in / out
+    local Meteors = {}
+    for i = 1, 4 do
+        local H = Create("Frame", {Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, Visible = false, ZIndex = 4, Parent = Stage})
+        local Tail = Create("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(0, 0), Size = UDim2.fromOffset(160, 3),
+            BackgroundColor3 = Theme.White, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 4, Parent = H}, {Round(),
+            Grad({Theme.Accent2, Theme.AccentLight, Theme.White}, 0, NumberSequence.new({NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.6, 0.6), NumberSequenceKeypoint.new(1, 0)}))})
+        local Halo = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Theme.AccentLight,
+            BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 4, Parent = H}, {Round()})
+        local Head = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(5, 5), BackgroundColor3 = Theme.White,
+            BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 5, Parent = H}, {Round()})
+        Meteors[i] = {H = H, Tail = Tail, Halo = Halo, Head = Head, T = 0, Dur = 1, X = 0, Y = 0, Active = false}
+    end
+    local nextMeteor, meteorCool = 1.2, 0
+    local function SpawnMeteor()
+        for _, m in ipairs(Meteors) do
+            if not m.Active then
+                local ab = Stage.AbsoluteSize
+                m.Active, m.T, m.Dur = true, 0, 0.9 + math.random() * 0.7
+                m.X, m.Y = ab.X * (0.05 + math.random() * 0.65), ab.Y * (0.02 + math.random() * 0.25)
+                m.Len = ab.X * (0.22 + math.random() * 0.2)
+                m.Ang = 20 + math.random() * 22
+                m.Tail.Size = UDim2.fromOffset(math.clamp(ab.X * 0.2, 80, 260), 3)
+                m.H.Rotation = m.Ang
+                m.H.Visible = true
+                return
+            end
+        end
+    end
+
+    -- header
+    Label({Text = "VISUALIZER", Font = Fonts.Mono, TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(22, 18),
+        Size = UDim2.fromOffset(200, 24), Parent = Stage})
+    local Close = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Theme.Surface3, BackgroundTransparency = 0.3,
+        BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 14), Size = UDim2.fromOffset(40, 40),
+        ZIndex = 20, Parent = Stage}, {Round()})
+    XIcon(Close, 12, Theme.Text)
+    Close.MouseEnter:Connect(function() Sfx("Hover"); Tween(Close, 0.2, {BackgroundTransparency = 0}) end)
+    Close.MouseLeave:Connect(function() Tween(Close, 0.2, {BackgroundTransparency = 0.3}) end)
+    Close.MouseButton1Click:Connect(function() Sfx("Click"); self:CloseVisualizer() end)
+
+    local Hint = Label({Text = "Double tap anywhere to leave", Font = Fonts.Mono, TextSize = 11, TextColor3 = Theme.SubText,
+        TextXAlignment = CENTER, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -16), Size = UDim2.new(0.8, 0, 0, 16),
+        ZIndex = 20, Parent = Stage})
+    -- track info
+    local TitleL = Label({Text = "", NoTr = true, Font = Fonts.Title, TextSize = 24, TextXAlignment = CENTER, TextTruncate = TRUNC,
+        AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0.7), Size = UDim2.new(0.8, 0, 0, 32), Parent = Stage})
+    local ArtL = Label({Text = "", NoTr = true, Font = Fonts.Mono, TextSize = 12, TextColor3 = Theme.SubText, TextXAlignment = CENTER,
+        TextTruncate = TRUNC, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.7, 34), Size = UDim2.new(0.8, 0, 0, 18), Parent = Stage})
+
+    -- seek bar
+    local SeekW = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.7, 66), Size = UDim2.new(0.7, 0, 0, 24),
+        BackgroundTransparency = 1, Parent = Stage})
+    local PosL = Label({Text = "0:00", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText,
+        Size = UDim2.fromOffset(36, 24), Parent = SeekW})
+    local DurL = Label({Text = "0:00", NoTr = true, Font = Fonts.Mono, TextSize = 10, TextColor3 = Theme.SubText, TextXAlignment = RIGHT,
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.fromOffset(36, 24), Parent = SeekW})
+    local Seek = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(42, 0),
+        Size = UDim2.new(1, -84, 1, 0), Parent = SeekW})
+    local STrack = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 6),
+        BackgroundColor3 = Theme.Surface3, BorderSizePixel = 0, Parent = Seek}, {Round()})
+    local SFill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.White, BorderSizePixel = 0, Parent = STrack},
+        {Round(), Grad({Theme.Accent, Theme.Accent2}, 0)})
+    local SKnob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(12, 12),
+        BackgroundColor3 = Theme.White, BorderSizePixel = 0, ZIndex = 2, Parent = STrack}, {Round()})
+    local function Fmt(t) t = math.max(0, math.floor(t or 0)); return string.format("%d:%02d", math.floor(t / 60), t % 60) end
+    local seeking, seekFrac = false, 0
+    Seek.MouseEnter:Connect(function() Sfx("Hover") end)
+    self:_BindDrag(Seek, nil, function(pos)
+        local w = STrack.AbsoluteSize.X
+        if w <= 0 then return end
+        seekFrac = math.clamp((pos.X - STrack.AbsolutePosition.X) / w, 0, 1)
+        SFill.Size, SKnob.Position = UDim2.fromScale(seekFrac, 1), UDim2.fromScale(seekFrac, 0.5)
+        PosL.Text = Fmt(seekFrac * M:GetLength())
+    end, function() seeking = true end, function()
+        seeking = false
+        local len = M:GetLength()
+        if len > 0 then M:Seek(seekFrac * len) end
+        Sfx("Tick", 1.1)
+    end)
+
+    -- transport controls
+    local Ctl = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.7, 100), Size = UDim2.fromOffset(200, 46),
+        BackgroundTransparency = 1, Parent = Stage}, {Create("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder,
+            HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center})})
+    local function Key(order, w, accent)
+        local K, F = KeyCap({Size = UDim2.fromOffset(w, 44), Face = accent and Theme.Accent or Theme.Surface3,
+            Base = accent and Theme.AccentDark or nil, Depth = 4, Radius = 10, LayoutOrder = order, Parent = Ctl})
+        local box = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, -1), Size = UDim2.fromOffset(18, 18),
+            BackgroundTransparency = 1, Parent = F})
+        return K, box
+    end
+    local function Rect(p, x, y, w, h, c) Create("Frame", {Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+        BackgroundColor3 = c, BorderSizePixel = 0, Parent = p}, {Corner(1)}) end
+    local function Tri(p, dir, x, y, w, h, c)
+        local rows = math.max(2, math.floor(h))
+        for r = 0, rows - 1 do
+            local frac = 1 - math.abs((r + 0.5) / rows * 2 - 1)
+            local rw = math.max(1, math.floor(w * frac + 0.5))
+            Create("Frame", {Position = UDim2.fromOffset(dir == 1 and x or (x + w - rw), y + r * h / rows),
+                Size = UDim2.fromOffset(rw, h / rows + 0.6), BackgroundColor3 = c, BorderSizePixel = 0, Parent = p})
+        end
+    end
+    local PrevK, PrevI = Key(1, 46); Rect(PrevI, 1, 2, 2, 14, Theme.Text); Tri(PrevI, -1, 5, 2, 11, 14, Theme.Text)
+    local PlayK, PlayI = Key(2, 60, true)
+    local PlayS = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = PlayI}); Tri(PlayS, 1, 4, 1, 12, 16, Theme.White)
+    local PauseS = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = PlayI})
+    Rect(PauseS, 3, 1, 4, 16, Theme.White); Rect(PauseS, 11, 1, 4, 16, Theme.White)
+    local NextK, NextI = Key(3, 46); Tri(NextI, 1, 2, 2, 11, 14, Theme.Text); Rect(NextI, 15, 2, 2, 14, Theme.Text)
+    PrevK.MouseButton1Click:Connect(function() M:Prev() end)
+    PlayK.MouseButton1Click:Connect(function() M:Toggle() end)
+    NextK.MouseButton1Click:Connect(function() M:Next() end)
+
+    -- quality: AUTO watches the frame rate and drops effects on weak devices (and brings them back when it runs smoothly)
+    --   3 high: everything     2 medium: ascii water redrawn 10x/s, fewer stars / dust     1 low: ascii water 6x/s, no glow, no meteors, bars every 2nd frame
+    -- (the ascii water stays on at every level - only the user's own switch in the settings panel turns it off)
+    -- Window:SetVisualizer({Quality = "auto" | "high" | "medium" | "low", Ascii = true, Stars = true, Meteors = true, Glow = true})
+    local QL, nS, nD, asciiHz, fxOn, meteorsOn = 3, #Stars, #Dust, 16, true, true
+    local function Fx(k) local f = self.VizFx; return not f or f[k] ~= false end
+    local function ApplyQuality(q)
+        QL = q or QL
+        if QL >= 3 then QCap, nS, nD, asciiHz, fxOn, meteorsOn = 300, #Stars, #Dust, 16, true, true
+        elseif QL == 2 then QCap, nS, nD, asciiHz, fxOn, meteorsOn = 260, 55, 20, 10, true, true
+        else QCap, nS, nD, asciiHz, fxOn, meteorsOn = 220, 28, 0, 6, false, false end
+        if not Fx("Stars") then nS, nD = 0, 0 end
+        if not Fx("Ascii") then QCap = 0 end
+        if not Fx("Glow") then fxOn = false end
+        if not Fx("Meteors") then meteorsOn = false end
+        for i, sd in ipairs(Stars) do sd.F.Visible = i <= nS end
+        for i, dd in ipairs(Dust) do dd.F.Visible = i <= nD end
+        for _, g in ipairs(Glows) do g.Visible = fxOn end
+        Flash.Visible = fxOn
+        for r = 1, AR do Rows[r].Visible = QCap > 0; Glints[r].Visible = QCap > 0 end
+        if not meteorsOn then for _, m in ipairs(Meteors) do m.Active = false; m.H.Visible = false end end
+        AsciiLayout()
+    end
+    local qMode, qT, qN, qCool, qGood = nil, 0, 0, 2, 0
+    local qStart = (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) and 2 or 3
+    local QMAP = {low = 1, medium = 2, high = 3}
+
+    -- animation
+    local acc = 0
+    self:_Step(function(dt)
+        if not Ov.Visible then return end
+        if not self.Opened then self:CloseVisualizer(true) return end
+        local t = os.clock()
+        local mode = self.VizQuality or "auto"
+        if mode ~= qMode then
+            qMode, qT, qN, qCool, qGood = mode, 0, 0, 2, 0
+            ApplyQuality(mode == "auto" and qStart or (QMAP[mode] or 3))
+        elseif mode == "auto" then
+            qT, qN = qT + dt, qN + 1
+            if qT >= 1 then
+                local fps = qN / qT
+                qT, qN, qCool = 0, 0, qCool - 1
+                if fps < 32 and QL > 1 and qCool <= 0 then ApplyQuality(QL - 1); qCool, qGood = 2, 0
+                elseif fps > 54 then
+                    qGood = qGood + 1
+                    if qGood >= 6 and QL < 3 and qCool <= 0 then ApplyQuality(QL + 1); qCool, qGood = 4, 0 end
+                else qGood = 0 end
+            end
+        end
+        self._vf = (self._vf or 0) + 1
+        local doBars = QL > 1 or self._vf % 2 == 0
+        local lv = self:_VizAt(0)
+        local hv = self._vizH or {}
+        self._vizH = hv
+        if doBars then
+        for i = 1, VIZ_N do
+            local d = math.abs(i - (VIZ_N + 1) / 2) / ((VIZ_N - 1) / 2)     -- 0 centre .. 1 edges
+            local v = self:_VizAt(d * 0.5)
+            -- per-bar jitter (fast, uncorrelated between bars) gives the spiky, angular look; the shared beat history keeps the wave flowing
+            local nj = math.noise(i * 0.83, t * 6.5) + 0.5
+            local n = 0.35 + 0.9 * math.clamp(nj, 0, 1) ^ 1.4 + 0.25 * (math.noise(i * 0.07, t * 1.2) + 0.5)
+            hv[i] = 0.008 + v * n * 0.34 * (1 - d * 0.5) + (self.Pulse or 0) * 0.015
+        end
+        do                                                                    -- only a very light blend so single bars do not flicker
+            local prev = hv[1]
+            for i = 2, VIZ_N - 1 do
+                local cur = hv[i]
+                hv[i] = prev * 0.1 + cur * 0.8 + hv[i + 1] * 0.1
+                prev = cur
+            end
+        end
+        for i = 1, VIZ_N do
+            if Fade[i] < 0.985 then Bars[i].Size = UDim2.new(0, VIZ_W, math.clamp(hv[i], 0.008, 0.43), 0) end
+        end
+        end
+        local pl = self.Pulse or 0
+        if fxOn then
+            Flash.BackgroundTransparency = 1 - math.min(pl * 0.09 + lv * 0.03, 0.12)
+            for k, g in ipairs(Glows) do
+                g.BackgroundTransparency = 1 - math.clamp((0.012 + lv * 0.03 + pl * 0.03) * (1 + (k - 1) * 0.35), 0, 0.2)
+            end
+        end
+        Line.BackgroundTransparency = math.clamp(0.55 - lv * 0.45 - pl * 0.1, 0, 0.7)
+        Line.Size = UDim2.new(0.92, 0, 0, 2 + math.floor(pl * 2 + 0.5))
+        local since = t - (self._vizOpenT or 0)
+        -- ascii water (redrawn ~16 times a second)
+        asciiAcc = asciiAcc + dt
+        if QCap > 0 and asciiAcc >= 1 / asciiHz then
+            asciiAcc = 0
+            local C, nR = AC, #Ramp
+            local frame = math.floor(t * 9)
+            local G = {}
+            for r = 1, AR do
+                local g = {}
+                for c = 1, C do g[c] = " " end
+                G[r] = g
+            end
+            -- star / dust reflections: a bright glint where the mirrored star is, with a faint streak below it
+            local function Glint(x, y, tw, wob)
+                local rr = math.floor(math.clamp((BY - y) / BY, 0, 1) * AR * 0.85) + 1
+                local cc = math.floor(math.clamp(x + wob, 0, 1) * C + 0.5)
+                if rr < 1 or rr > AR or cc < 1 or cc > C then return end
+                G[rr][cc] = tw > 0.62 and "*" or (tw > 0.3 and "+" or ".")
+                if tw > 0.45 then
+                    if rr + 1 <= AR and G[rr + 1][cc] == " " then G[rr + 1][cc] = ":" end
+                    if tw > 0.7 and rr + 2 <= AR and G[rr + 2][cc] == " " then G[rr + 2][cc] = "." end
+                end
+            end
+            for si = 1, nS do
+                local sd = Stars[si]
+                if sd.Y < BY - 0.02 and since > sd.D then
+                    Glint(sd.X, sd.Y, 0.5 + 0.5 * math.sin(t * 1.6 + sd.Ph) + lv * 0.3, math.sin(t * 2.4 + sd.Ph * 2) * 0.004)
+                end
+            end
+            for di = 1, nD do
+                local dd = Dust[di]
+                if dd.Y < BY - 0.02 and since > dd.D then Glint(dd.X, dd.Y, 0.25 + 0.2 * math.sin(t + dd.Ph), math.sin(t * 2 + dd.Ph * 3) * 0.004) end
+            end
+            for r = 1, AR do
+                local u = (r - 0.5) / AR                                          -- 0 at the surface .. 1 deep
+                local depth = (1 - u) ^ 0.7
+                local parts, gr = {}, G[r]
+                for c = 1, C do
+                    local x = (c - 0.5) / C
+                    local I = 0
+                    local bx = (x - 0.06) / 0.88
+                    local edge = math.clamp(math.min(x, 1 - x) / 0.2, 0, 1)
+                    if bx > 0 and bx < 1 then
+                        local bi = math.clamp(math.floor(bx * VIZ_N + 0.5), 1, VIZ_N)
+                        local refl = hv[bi] * 0.75 / WaterH                       -- how deep the mirrored bar reaches
+                        local uu = u + 0.05 * math.sin(c * 0.22 + t * 2.4 + r * 0.9) + 0.03 * math.sin(c * 0.45 - t * 3.1)
+                        if refl > 0.02 then I = math.clamp(1 - uu / refl, 0, 1) end
+                        I = I * (1 - Fade[bi] * 0.9)
+                    end
+                    local wv = 0.5 + 0.5 * math.sin(c * 0.11 - t * 1.5 + r * 1.2 + math.sin(c * 0.025 + t * 0.7) * 2.5)
+                    -- sparkles: light catching the crests, strongest under the bars
+                    if wv > 0.84 and gr[c] == " " and edge > 0.2 then
+                        local h = math.sin(c * 12.9898 + r * 78.233 + frame * 37.719) * 43758.5453
+                        h = h - math.floor(h)
+                        if h < 0.1 + I * 0.45 + lv * 0.12 then gr[c] = (I > 0.4 and h < 0.12) and "*" or (I > 0.15 and "+" or ".") end
+                    end
+                    I = math.clamp(I + wv * 0.3 * (0.35 + lv), 0, 1) * depth * edge
+                    parts[c] = Ramp[math.floor(I * (nR - 1) + 0.5) + 1]
+                end
+                Rows[r].Text = table.concat(parts)
+                Rows[r].TextTransparency = math.clamp(0.1 + u * 0.7 - lv * 0.1, 0, 0.92)
+                Glints[r].Text = table.concat(gr)
+                Glints[r].TextTransparency = math.clamp(0.02 + u * 0.65 - lv * 0.1, 0, 0.9)
+            end
+        end
+        -- dust
+        local sinceD = t - (self._vizOpenT or 0)
+        for di = 1, nD do
+            local dd = Dust[di]
+            dd.X, dd.Y = dd.X + dd.Vx * dt * (1 + lv * 2), dd.Y + dd.Vy * dt
+            if dd.X > 1.02 then dd.X = -0.02 elseif dd.X < -0.02 then dd.X = 1.02 end
+            if dd.Y < 0 then dd.Y = BY elseif dd.Y > BY then dd.Y = 0 end
+            dd.F.Position = UDim2.fromScale(dd.X, dd.Y)
+            local tr = math.clamp(0.9 - (0.5 + 0.5 * math.sin(t * 0.9 + dd.Ph)) * 0.25 - lv * 0.2, 0.3, 0.95)
+            local env = math.clamp(dd.Y / 0.1, 0, 1) * math.clamp((BY - dd.Y) / 0.08, 0, 1) * math.clamp((sinceD - dd.D) / 0.9, 0, 1)
+            env = env * env * (3 - 2 * env)
+            tr = 1 - (1 - tr) * env
+            dd.F.BackgroundTransparency = tr
+            if dd.R then
+                dd.R.Position = UDim2.new(dd.X, math.sin(t * 2 + dd.Ph * 3) * 1.5, 2 * BY - dd.Y, 0)
+                dd.R.BackgroundTransparency = math.clamp(tr + 0.25, 0, 0.97)
+            end
+        end
+        -- meteors: now and then, and on strong beats
+        nextMeteor, meteorCool = nextMeteor - dt, meteorCool - dt
+        if meteorsOn and (nextMeteor <= 0 or pl > 0.85 and meteorCool <= 0 and math.random() < 0.35) then
+            SpawnMeteor()
+            nextMeteor, meteorCool = 1.5 + math.random() * 2.5, 0.8
+        end
+        for _, m in ipairs(Meteors) do
+            if m.Active then
+                m.T = m.T + dt
+                local f = m.T / m.Dur
+                if f >= 1 then
+                    m.Active, m.H.Visible = false, false
+                else
+                    local e = f * f * (1.6 - 0.6 * f)                                   -- speeds up
+                    local a = math.sin(math.pi * f) ^ 0.6                               -- fades in, fades out
+                    local r = math.rad(m.Ang)
+                    m.H.Position = UDim2.fromOffset(m.X + math.cos(r) * m.Len * e, m.Y + math.sin(r) * m.Len * e)
+                    m.Tail.BackgroundTransparency = 1 - a
+                    m.Head.BackgroundTransparency = 1 - a
+                    m.Halo.BackgroundTransparency = 1 - a * 0.35
+                    m.Tail.Size = UDim2.fromOffset(math.clamp(Stage.AbsoluteSize.X * 0.2, 80, 260) * (0.5 + 0.5 * a), 3)
+                end
+            end
+        end
+        local since = t - (self._vizOpenT or 0)
+        for si = 1, nS do
+            local sd = Stars[si]
+            sd.Y = sd.Y - sd.Sp * dt * (1 + lv * 4)
+            if sd.Y < -0.02 then sd.Y = BY; sd.X = math.random() end
+            sd.F.Position = UDim2.fromScale(sd.X, sd.Y)
+            local tr = math.clamp(0.75 - (0.5 + 0.5 * math.sin(t * 1.6 + sd.Ph)) * 0.55 - lv * 0.25, 0.05, 0.95)
+            -- fades in as it rises from the horizon, fades out near the top; on open the stars appear one after another
+            local env = math.clamp(sd.Y / 0.16, 0, 1) * math.clamp((BY - sd.Y) / 0.1, 0, 1) * math.clamp((since - sd.D) / 0.7, 0, 1)
+            env = env * env * (3 - 2 * env)
+            tr = 1 - (1 - tr) * env
+            sd.F.BackgroundTransparency = tr
+            if sd.R then
+                if sd.Y < BY - 0.01 then
+                    sd.R.Position = UDim2.new(sd.X, math.sin(t * 2.4 + sd.Ph * 2) * 1.5, 2 * BY - sd.Y, 0)
+                    sd.R.BackgroundTransparency = math.clamp(tr + 0.3, 0, 0.97)
+                else
+                    sd.R.BackgroundTransparency = 1
+                end
+            end
+        end
+        PlayS.Visible = M.State ~= "playing"
+        PauseS.Visible = M.State == "playing"
+        if not seeking then
+            local len = M:GetLength()
+            local f = len > 0 and math.clamp(M:GetPosition() / len, 0, 1) or 0
+            SFill.Size, SKnob.Position = UDim2.fromScale(f, 1), UDim2.fromScale(f, 0.5)
+            PosL.Text, DurL.Text = Fmt(M:GetPosition()), Fmt(len)
+        end
+        acc = acc + dt
+        if acc >= 0.2 then
+            acc = 0
+            local e, idx = M:GetCurrent()
+            local on = e and M.State ~= "stopped"
+            TitleL.Text = on and M:GetTitle(idx) or Tr("Nothing playing")
+            ArtL.Text = on and (e.Artist or Tr("Unknown artist")) or ""
+        end
+    end)
+    self:_Conn(UserInputService.InputBegan, function(input, gp)
+        if self.VizOpen and input.KeyCode == Enum.KeyCode.Escape then self:CloseVisualizer() end
+    end)
+    self._Viz = {Ov = Ov, Stage = Stage, Scale = St, Hint = Hint}
+    return self._Viz
+end
+
+function Win:OpenVisualizer()
+    if not self.Music or self.Destroyed or not self.Opened then return end
+    local V = self._Viz or self:_BuildVisualizer()
+    if self.VizOpen then return end
+    self.VizOpen = true
+    self._vizOpenT = os.clock()
+    V.Ov.Visible = true
+    V.Ov.GroupTransparency = 1
+    V.Scale.Scale = 1.06
+    Tween(V.Ov, 0.45, {GroupTransparency = 0}, QUINT)
+    Tween(V.Scale, 0.7, {Scale = 1}, QUINT)
+    if V.Hint then
+        V.Hint.TextTransparency = 0
+        task.delay(4, function() if V.Hint.Parent then Tween(V.Hint, 1, {TextTransparency = 0.7}) end end)
+    end
+    Sfx("Pop", 1.2)
+end
+function Win:CloseVisualizer(quick)
+    local V = self._Viz
+    if not V or not self.VizOpen then return end
+    self.VizOpen = false
+    if quick then V.Ov.Visible = false; V.Ov.GroupTransparency = 1 return end
+    Tween(V.Ov, 0.3, {GroupTransparency = 1}, QUINT, IN)
+    Tween(V.Scale, 0.3, {Scale = 1.05}, QUINT, IN)
+    Sfx("Pop", 0.9)
+    task.delay(0.32, function() if not self.VizOpen then V.Ov.Visible = false end end)
+end
+function Win:ToggleVisualizer(state)
+    if state == nil then state = not self.VizOpen end
+    if state then self:OpenVisualizer() else self:CloseVisualizer() end
 end
 
 --==================== Music library panel ====================--
@@ -5427,6 +5961,14 @@ function Win:SetVolume(v) GGDM.Volume = math.clamp(v, 0, 1) end
 function Win:SetMuted(v) GGDM.Muted = v and true or false end
 -- bind the Sound that is playing music so the beat/visualizer follows the real music (unbound = idle)
 function Win:SetBeatSource(sound) self.BeatSound = sound end
+-- Window:SetVisualizer({Sensitivity = 1 (0.2 - 3), AutoDetect = true, Quality = "auto" | "high" | "medium" | "low"})  -- AutoDetect adapts to quiet / loud / compressed music
+function Win:SetVisualizer(o)
+    o = o or {}
+    if o.Sensitivity ~= nil then self.VizSensitivity = math.clamp(tonumber(o.Sensitivity) or 1, 0.2, 3) end
+    if o.AutoDetect ~= nil then self.VizAuto = o.AutoDetect and true or false end
+    if o.Quality ~= nil then self.VizQuality = (o.Quality == "low" or o.Quality == "medium" or o.Quality == "high") and o.Quality or "auto" end
+end
+function Win:GetVisualizer() return {Sensitivity = self.VizSensitivity or 1, AutoDetect = self.VizAuto ~= false, Quality = self.VizQuality or "auto"} end
 
 --==================== Language API ====================--
 function Win:_SaveLang()
@@ -7329,7 +7871,7 @@ local EXTRA = {
     ko = {["Locked"] = "잠김", ["This tab is Empty"] = "이 탭은 비어 있습니다", ["Anonymous"] = "익명"},
 }
 local KS2 = {
-    th2 = {["No key link available"] = "ไม่มีลิงก์รับคีย์", ["Key required"] = "ต้องใช้คีย์", ["KEY SYSTEM"] = "ระบบคีย์", ["Edit the name, artist and sound ID of this track"] = "แก้ชื่อเพลง ศิลปิน และไอดีเสียง", ["Sound ID or link"] = "ไอดีเสียงหรือลิงก์",
+    th2 = {["Double tap anywhere to leave"] = "แตะสองครั้งที่ไหนก็ได้เพื่อออก", ["No key link available"] = "ไม่มีลิงก์รับคีย์", ["Key required"] = "ต้องใช้คีย์", ["KEY SYSTEM"] = "ระบบคีย์", ["Edit the name, artist and sound ID of this track"] = "แก้ชื่อเพลง ศิลปิน และไอดีเสียง", ["Sound ID or link"] = "ไอดีเสียงหรือลิงก์",
         ["Sound ID updated"] = "อัปเดตไอดีเสียงแล้ว", ["Track not found"] = "ไม่พบเพลง", ["TRACKS"] = "เพลง", ["PLAYLISTS"] = "เพลย์ลิสต์",
         ["+ PLAYLIST"] = "+ เพลย์ลิสต์", ["+ FOLDER"] = "+ โฟลเดอร์", ["PLAY"] = "เล่น", ["Name"] = "ชื่อ", ["Cancel"] = "ยกเลิก",
         ["Create"] = "สร้าง", ["Playlist %d"] = "เพลย์ลิสต์ %d", ["Folder %d"] = "โฟลเดอร์ %d", ["%d playlists"] = "%d เพลย์ลิสต์",
