@@ -324,14 +324,16 @@ WT:AddParagraph({
     Title = "beta frame",
     Content = "Video Frame lib is in beta test please wait util 100% working to use",
 })
-WT:AddVideo({
+-- inside a GGDM window (tab = Window:Tab{...}); GGDM.Gif.New takes the same fields for any Frame
+WT:AddGif({
     Title = "my3498p5tysb1",
-    Json = "https://techtools.cz/paste-api/pastes/vidde/raw",
+    Image = "https://techtools.cz/paste-api/pastes/vdee/raw",
+    FrameWidth = 466, FrameHeight = 256, Columns = 4, Frames = 30,
+    FPS = 20,
     Height = 220,
     Loop = true,
-    Autoplay = false,
+    Autoplay = true,
 })
-
 -- stand-alone:
 -- local v = GGDM.Video.New({Parent = someFrame, Json = ..., Sound = ...})
 -- v:Play() v:Pause() v:Seek(2.5) v:SetVolume(0.6) v:Destroy()
