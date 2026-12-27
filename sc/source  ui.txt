@@ -8233,7 +8233,10 @@ local function KeyCard(Parent, ks, o)
     local TW = thumb and (TC.Width or 200) or 0
     local W, H = 420 + TW, 300
     local Card = Create("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 26), Size = UDim2.fromOffset(W, H),
-        BackgroundColor3 = Theme.Surface, BorderSizePixel = 0, GroupTransparency = 1, Parent = Parent}, {Corner(14), Stroke(Theme.Stroke, 1)})
+        BackgroundColor3 = Theme.Surface, BorderSizePixel = 0, GroupTransparency = 1, Parent = Parent}, {Corner(14)})
+    -- the border lives INSIDE the canvas: a UIStroke on the CanvasGroup itself is drawn outside it and ignores GroupTransparency
+    Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 20, Name = "Border", Parent = Card},
+        {Corner(14), Stroke(Theme.Stroke, 1)})
     local CS = Create("UIScale", {Scale = 1, Parent = Card})
     local Pop = Create("UIScale", {Scale = 0.88, Parent = Card})
     local function Fit()
@@ -8244,12 +8247,6 @@ local function KeyCard(Parent, ks, o)
     Tween(Card, 0.35, {GroupTransparency = 0})
     Tween(Card, 0.5, {Position = UDim2.fromScale(0.5, 0.5)}, QUINT)
     Tween(Pop, 0.5, {Scale = 1}, QUINT)
-    if o.Expose then
-        o.Expose.Hide = function()                    -- smooth exit: fade + sink + shrink together
-            Tween(Card, 0.22, {GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, 16)}, QUINT, Enum.EasingDirection.In)
-            Tween(Pop, 0.22, {Scale = 0.94}, QUINT, Enum.EasingDirection.In)
-        end
-    end
     -- accent line on top
     Create("Frame", {Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = Theme.White, BorderSizePixel = 0, ZIndex = 5, Parent = Card},
         {Grad({Theme.Accent2, Theme.Accent, Theme.AccentDark}, 0)})
@@ -8396,19 +8393,17 @@ function KS:Prompt(win, o)
     Tween(Overlay, 0.3, {BackgroundTransparency = 0.3})
     local closed = false
     local handle = {}
-    local expose = {}
     local function Close()
         if closed then return end
         closed = true
         self._prompt = nil
         Sfx("DialogClose")
-        if expose.Hide then pcall(expose.Hide) end
         Overlay.Active = false
         Tween(Overlay, 0.25, {BackgroundTransparency = 1})
-        task.delay(0.3, function() Overlay:Destroy(); if Gui then Gui:Destroy() end end)
+        task.delay(0.35, function() Overlay:Destroy(); if Gui then Gui:Destroy() end end)
     end
     handle.Close = Close
-    KeyCard(Holder, self, {Expose = expose, Title = o.Title, Note = o.Note, GetKey = o.GetKey, Modal = true, OnDone = function(ok)
+    KeyCard(Holder, self, {Title = o.Title, Note = o.Note, GetKey = o.GetKey, Modal = true, OnDone = function(ok)
         Close()
         if ok then
             self:Unlock()
