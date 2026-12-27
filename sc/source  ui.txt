@@ -5007,6 +5007,296 @@ function Container:AddToggle(cfg)
     return self:_Flag(cfg, {Set = function(_, v) Set(v) end, Get = function() return state end}, "Toggle")
 end
 
+--==================== Video player (GGDM.Video) ====================--
+-- Roblox cannot play video assets, so a clip is drawn with stacked coloured Frames. The web converter (index.html) turns a picture
+-- or video into a small raw JSON (palette + rectangles painted over each other, only the changed rectangles per frame) and the
+-- soundtrack into a raw .wav link. GGDM.Video.New({Json = "https://raw...json", Sound = "https://raw...wav"}) plays them.
+do
+    local VID = {}
+    GGDM.Video = VID
+    local Cache = {}
+
+    local function Decode(raw)
+        local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
+        if not ok or type(d) ~= "table" or type(d.frames) ~= "table" or type(d.pal) ~= "table" or not tonumber(d.w) or not tonumber(d.h) then
+            return nil, "invalid video json"
+        end
+        d.fps = math.max(tonumber(d.fps) or 10, 1)
+        d.slots = tonumber(d.slots) or 0
+        local cols = {}
+        for i, hex in ipairs(d.pal) do
+            local n = tonumber(tostring(hex):gsub("^#", ""), 16) or 0
+            cols[i] = Color3.fromRGB(math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256)
+        end
+        d._cols = cols
+        local keys = {}
+        for i, f in ipairs(d.frames) do if f[1] == 1 then keys[#keys + 1] = i end end
+        if #keys == 0 or keys[1] ~= 1 then return nil, "first frame must be a keyframe" end
+        d._keys = keys
+        return d
+    end
+    VID.Decode = Decode
+
+    -- src: table (already decoded json), json text, or raw link; cb(data | nil, err)
+    function VID.Load(src, cb)
+        if type(src) == "table" then
+            if src._cols then return cb(src) end
+            local ok, raw = pcall(function() return HttpService:JSONEncode(src) end)
+            if not ok then return cb(nil, "bad table") end
+            local d, e = Decode(raw); return cb(d, e)
+        end
+        if type(src) ~= "string" or src == "" then return cb(nil, "no json") end
+        if src:match("^%s*{") then local d, e = Decode(src); return cb(d, e) end
+        if Cache[src] then return cb(Cache[src]) end
+        task.spawn(function()
+            local body = HttpGetRaw(src)
+            if not body then return cb(nil, "could not download " .. src) end
+            local d, e = Decode(body)
+            if d then Cache[src] = d end
+            cb(d, e)
+        end)
+    end
+
+    function VID.New(cfg)
+        cfg = cfg or {}
+        local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8}
+        local Screen = Create("Frame", {Name = "GGDM_Video", BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
+            ClipsDescendants = true, Size = cfg.Size or UDim2.fromScale(1, 1), Position = cfg.Position, AnchorPoint = cfg.AnchorPoint,
+            LayoutOrder = cfg.LayoutOrder or 0, ZIndex = cfg.ZIndex or 1, Parent = cfg.Parent}, {Corner(cfg.Corner or 8)})
+        v.Frame = Screen
+        local Aspect = Create("UIAspectRatioConstraint", {AspectRatio = 16 / 9, AspectType = Enum.AspectType.FitWithinMaxSize, Parent = Screen})
+        if cfg.Fill then Aspect.Parent = nil end
+        local Msg = Label({Text = "Loading...", TextSize = 13, TextColor3 = Color3.new(1, 1, 1), Size = UDim2.fromScale(1, 1),
+            TextXAlignment = CENTER, ZIndex = 50, Parent = Screen})
+        local data, pool, used, curZ = nil, {}, 0, 0
+        local snd, sndReady, conn = nil, false, nil
+        local destroyed = false
+
+        local function Slot(i)
+            local f = pool[i]
+            if not f then
+                f = Create("Frame", {BorderSizePixel = 0, Visible = false, Parent = Screen})
+                pool[i] = f
+            end
+            return f
+        end
+        local function Hide(f) if f then f.Visible = false end end
+        local function ApplyFrame(fr)
+            local W, H, cols = data.w, data.h, data._cols
+            if fr[1] == 1 then                                   -- keyframe: wipe everything, restart the paint order
+                for i = 1, #pool do pool[i].Visible = false end
+                curZ = 0
+            end
+            for i = 2, #fr do
+                local op = fr[i]
+                local f = Slot((op[1] or 0) + 1)
+                if #op == 1 then
+                    f.Visible = false
+                else
+                    if #op >= 6 then
+                        local x, y, w, h = op[2], op[3], op[4], op[5]
+                        f.Position = UDim2.fromScale(x / W, y / H)
+                        f.Size = UDim2.new(w / W, (x + w < W) and 1 or 0, h / H, (y + h < H) and 1 or 0)   -- 1 px overlap hides seams
+                        f.BackgroundColor3 = cols[op[6] + 1] or cols[1]
+                    else
+                        f.BackgroundColor3 = cols[op[2] + 1] or cols[1]
+                    end
+                    curZ = curZ + 1
+                    f.ZIndex = curZ
+                    f.Visible = true
+                end
+            end
+        end
+        local function GoTo(n)                                   -- show frame n (1-based), replaying from a keyframe when needed
+            local total = #data.frames
+            n = math.clamp(n, 1, total)
+            local from = v.Idx + 1
+            if n < v.Idx or n - v.Idx > 12 then
+                local k = 1
+                for _, kf in ipairs(data._keys) do if kf <= n then k = kf else break end end
+                from = k
+            end
+            if n < from then return end
+            for i = from, n do ApplyFrame(data.frames[i]) end
+            v.Idx = n
+        end
+
+        local function Sync() if snd and snd.Parent then snd.Volume = v.Volume end end
+        function v:GetDuration() return data and (#data.frames / data.fps) or 0 end
+        function v:GetTime() return self.Time end
+        function v:Seek(t)
+            if not data then return end
+            t = math.clamp(t or 0, 0, math.max(self:GetDuration() - 0.001, 0))
+            self.Time = t
+            GoTo(math.floor(t * data.fps) + 1)
+            if snd and sndReady then pcall(function() snd.TimePosition = t end) end
+        end
+        function v:Play()
+            if destroyed or self.Playing then return end
+            if data and self.Idx >= #data.frames and not self.Loop then self:Seek(0) end
+            self.Playing = true
+            if snd and sndReady then pcall(function() snd.TimePosition = self.Time; snd:Play() end) end
+            if cfg.OnState then task.spawn(pcall, cfg.OnState, true) end
+        end
+        function v:Pause()
+            if not self.Playing then return end
+            self.Playing = false
+            if snd then pcall(function() snd:Pause() end) end
+            if cfg.OnState then task.spawn(pcall, cfg.OnState, false) end
+        end
+        function v:Stop() self:Pause(); if data then self:Seek(0) end end
+        function v:Toggle() if self.Playing then self:Pause() else self:Play() end end
+        function v:IsPlaying() return self.Playing end
+        function v:SetLoop(b) self.Loop = b and true or false end
+        function v:SetVolume(x) self.Volume = math.clamp(tonumber(x) or 0.8, 0, 1); Sync() end
+        function v:GetData() return data end
+        function v:Destroy()
+            if destroyed then return end
+            destroyed = true
+            self.Playing = false
+            if conn then conn:Disconnect(); conn = nil end
+            if snd then pcall(function() snd:Stop(); snd:Destroy() end); snd = nil end
+            Screen:Destroy()
+        end
+
+        local function Begin()
+            if v.Ready or destroyed then return end
+            v.Ready = true
+            Msg.Visible = false
+            GoTo(1)
+            if cfg.OnReady then task.spawn(pcall, cfg.OnReady, v) end
+            if cfg.Autoplay ~= false then v:Play() end
+        end
+
+        conn = RunService.RenderStepped:Connect(function(dt)
+            if destroyed then return end
+            if not Screen.Parent then return end
+            if not (v.Ready and v.Playing and data) then return end
+            local total = #data.frames
+            local dur = total / data.fps
+            if snd and sndReady and snd.IsPlaying then v.Time = snd.TimePosition else v.Time = v.Time + dt end
+            if v.Time >= dur - 0.001 then
+                if v.Loop then
+                    v.Time = 0
+                    GoTo(1)
+                    if snd and sndReady then pcall(function() snd.TimePosition = 0; if not snd.IsPlaying then snd:Play() end end) end
+                else
+                    GoTo(total)
+                    v.Playing = false
+                    if snd then pcall(function() snd:Pause(); snd.TimePosition = 0 end) end
+                    if cfg.OnEnd then task.spawn(pcall, cfg.OnEnd, v) end
+                    if cfg.OnState then task.spawn(pcall, cfg.OnState, false) end
+                end
+                return
+            end
+            local n = math.floor(v.Time * data.fps) + 1
+            if n ~= v.Idx then GoTo(n) end
+        end)
+
+        VID.Load(cfg.Json or cfg.Url or cfg.Data, function(d, err)
+            if destroyed then return end
+            if not d then
+                Msg.Text = "Video failed to load"
+                warn("[GGDM] video: " .. tostring(err))
+                if cfg.OnError then task.spawn(pcall, cfg.OnError, err) end
+                return
+            end
+            data = d
+            if v.Loop == nil then v.Loop = d.loop ~= false and d.loop ~= 0 end
+            Aspect.AspectRatio = d.w / d.h
+            local soundSrc = cfg.Sound
+            if soundSrc == nil then soundSrc = d.snd end
+            if not soundSrc or soundSrc == "" or soundSrc == false then return Begin() end
+            local done = false
+            task.delay(8, function() if not done then done = true; Begin() end end)       -- never wait forever for the sound
+            GGDM.ResolveAudio(tostring(soundSrc), function(id)
+                if destroyed then return end
+                if id then
+                    snd = Create("Sound", {Name = "GGDM_VideoSound", SoundId = id, Volume = v.Volume, Looped = false, Parent = SoundService})
+                    sndReady = true
+                else
+                    warn("[GGDM] video: soundtrack could not be loaded, playing without sound")
+                end
+                if not done then done = true; Begin() elseif id and v.Playing then pcall(function() snd.TimePosition = v.Time; snd:Play() end) end
+            end)
+        end)
+        return v
+    end
+
+    -- Container:AddVideo{Json, Sound, Height, Loop, Autoplay, Volume, Title, Controls}
+    function Container:AddVideo(cfg)
+        cfg = cfg or {}
+        local Card = self:_Card(cfg.Height or 220, false, cfg.Title, cfg.Tooltip, false)
+        Card.ClipsDescendants = true
+        Card.BackgroundColor3 = Color3.new(0, 0, 0)
+        local holder = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = Card})
+        local Center = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1, Parent = holder})
+        local vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+            Json = cfg.Json or cfg.Url, Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 10,
+            OnReady = cfg.OnReady, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
+                if cfg.OnState then cfg.OnState(p) end
+            end})
+        local api = {}
+        if cfg.Controls ~= false then
+            local Bar = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 34),
+                BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 100, Parent = Card})
+            local Play = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromOffset(34, 34),
+                ZIndex = 101, Parent = Bar})
+            local Tri = Label({Text = "▶", TextSize = 14, TextColor3 = Color3.new(1, 1, 1), Size = UDim2.fromScale(1, 1), TextXAlignment = CENTER,
+                ZIndex = 102, Parent = Play})
+            local Pause = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(12, 14), AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5), Visible = false, ZIndex = 102, Parent = Play})
+            for i = 0, 1 do
+                Create("Frame", {BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Size = UDim2.new(0, 4, 1, 0),
+                    Position = UDim2.new(0, i * 8, 0, 0), ZIndex = 103, Parent = Pause})
+            end
+            local TimeL = Label({Text = "0:00", Font = Fonts.Mono, TextSize = 11, TextColor3 = Color3.new(1, 1, 1), Position = UDim2.new(1, -52, 0, 0),
+                Size = UDim2.fromOffset(46, 34), TextXAlignment = RIGHT, ZIndex = 101, Parent = Bar})
+            local Track = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.75,
+                BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 40, 0.5, 0), Size = UDim2.new(1, -100, 0, 4),
+                ZIndex = 101, Parent = Bar}, {Round()})
+            local Fill = Create("Frame", {BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1), ZIndex = 102, Parent = Track}, {Round()})
+            local function Mark(p) Tri.Visible = not p; Pause.Visible = p end
+            Play.MouseButton1Click:Connect(function() Sfx("Click"); vid:Toggle(); Mark(vid.Playing) end)
+            Track.InputBegan:Connect(function(input)
+                if input.UserInputType ~= MB1 and input.UserInputType ~= TOUCH then return end
+                local w = Track.AbsoluteSize.X
+                if w <= 0 then return end
+                vid:Seek(math.clamp((input.Position.X - Track.AbsolutePosition.X) / w, 0, 1) * vid:GetDuration())
+            end)
+            local function Fmt(t) t = math.floor(t); return string.format("%d:%02d", t // 60, t % 60) end
+            api._conn = RunService.RenderStepped:Connect(function()
+                if not Card.Parent then return end
+                local d = vid:GetDuration()
+                Mark(vid.Playing)
+                if d > 0 then
+                    Fill.Size = UDim2.fromScale(math.clamp(vid.Time / d, 0, 1), 1)
+                    TimeL.Text = Fmt(vid.Time) .. " / " .. Fmt(d)
+                end
+            end)
+            TimeL.Size = UDim2.fromOffset(80, 34); TimeL.Position = UDim2.new(1, -86, 0, 0)
+            Track.Size = UDim2.new(1, -140, 0, 4)
+        end
+        local clickTog = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, -34),
+            ZIndex = 90, Parent = Card})
+        clickTog.MouseButton1Click:Connect(function() vid:Toggle() end)
+        api.Video = vid
+        function api:Play() vid:Play() end
+        function api:Pause() vid:Pause() end
+        function api:Stop() vid:Stop() end
+        function api:Toggle() vid:Toggle() end
+        function api:Seek(t) vid:Seek(t) end
+        function api:SetVolume(x) vid:SetVolume(x) end
+        function api:SetLoop(b) vid:SetLoop(b) end
+        function api:IsPlaying() return vid:IsPlaying() end
+        function api:GetTime() return vid:GetTime() end
+        function api:GetDuration() return vid:GetDuration() end
+        function api:Destroy() if api._conn then api._conn:Disconnect() end vid:Destroy() end
+        return api
+    end
+end
+
 --==================== Liquid switch + slider (GGDM.LiquidSwitch / GGDM.LiquidSlider) ====================--
 -- WindUI's glass toggle, ported 1:1: squircle track, a white pill thumb that grows to 1.5x while it is pressed and shows the animated
 -- "liquid glass" spritesheet (80 frames that follow the thumb), drag with finger / mouse, tap to flip, Back-eased slide.
@@ -7255,7 +7545,7 @@ end
 local GATED = {"Callback", "Changed", "OnChanged", "OnClick"}
 
 for _, m in ipairs({"AddParagraph", "AddLabel", "AddButton", "AddButtonRow", "AddToggle", "AddLiquidToggle", "AddCheckbox", "AddSlider", "AddLiquidSlider", "AddProgress",
-    "AddSegmented", "AddDropdown", "AddTextbox", "AddKeybind", "AddColorPicker", "AddCode", "AddImage", "AddGroup", "AddSection",
+    "AddSegmented", "AddDropdown", "AddTextbox", "AddKeybind", "AddColorPicker", "AddCode", "AddImage", "AddVideo", "AddGroup", "AddSection",
     "AddDivider", "AddSpacer", "AddMusicLibrary", "AddHStack", "AddVStack", "AddViewport", "AddLanguagePicker"}) do
     local orig = Container[m]
     if orig then
@@ -7305,6 +7595,7 @@ Container.Button = function(self, c) return self:AddButton(c) end
 Container.Toggle = function(self, c) return self:AddToggle(c) end
 Container.LiquidToggle = function(self, c) return self:AddLiquidToggle(c) end
 Container.LiquidSlider = function(self, c) return self:AddLiquidSlider(c) end
+Container.Video = function(self, c) return self:AddVideo(c) end
 Container.Slider = function(self, c) return self:AddSlider(c) end
 Container.ProgressBar = function(self, c) return self:AddProgress(c) end
 Container.Keybind = function(self, c) return self:AddKeybind(c) end
