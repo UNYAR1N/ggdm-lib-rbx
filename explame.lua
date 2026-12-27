@@ -315,8 +315,22 @@ WT:Dropdown({Title = "Dropdown", Flag = "demo_dd", Values = {"One", "Two", "Thre
 WT:Toggle({Title = "Liquid switch", Desc = "drag the thumb or tap", Type = "Liquid", Value = true, Icon = "lucide:check", Flag = "demo_liquid",
     Callback = function(v) print("liquid", v) end})
 -- the same switch as a standalone part: GGDM.LiquidSwitch.New({Parent = someFrame, Value = false, Callback = function(on) end})
-WT:Slider({Title = "Liquid slider", Desc = "glass thumb while you hold it / imported from wind ui", Type = "Liquid", Value = {Min = 0, Max = 100, Default = 40}, Step = 1,
+WT:Slider({Title = "Liquid slider", Desc = "glass thumb while you hold it", Type = "Liquid", Value = {Min = 0, Max = 100, Default = 40}, Step = 1,
     Flag = "demo_liquid_slider", Callback = function(v) print("liquid slider", v) end})
+-- Video: convert a picture/clip with index.html (colour-frame converter), upload the .json and .wav somewhere with a raw link, then:
+-- WT:AddVideo({Title = "Clip", Json = "https://raw.githubusercontent.com/you/repo/main/clip.json", Sound = "https://raw.githubusercontent.com/you/repo/main/clip.wav", Height = 220})
+-- tab:AddVideo draws the clip inside a GGDM window; GGDM.Video.New draws it in any Frame
+WT:AddVideo({
+    Title = "my3498p5tysb1",
+    Json = "https://techtools.cz/paste-api/pastes/vidde/raw",
+    Height = 220,
+    Loop = true,
+    Autoplay = true,
+})
+
+-- stand-alone:
+-- local v = GGDM.Video.New({Parent = someFrame, Json = ..., Sound = ...})
+-- v:Play() v:Pause() v:Seek(2.5) v:SetVolume(0.6) v:Destroy()
 WT:Colorpicker({Title = "Colorpicker", Flag = "demo_color", Default = Color3.fromRGB(139, 92, 246), Transparency = 0, Callback = function(c, a) print(c, a) end})
 WT:Input({Title = "Input", Flag = "demo_input", Placeholder = "type here"})
 WT:Keybind({Title = "Keybind", Flag = "demo_key", Value = "F", Callback = function() print("key") end})
