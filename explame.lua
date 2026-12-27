@@ -311,6 +311,12 @@ WT:Toggle({Title = "Toggle", Flag = "demo_toggle", Value = true, Callback = func
 WT:Toggle({Title = "Checkbox", Type = "Checkbox", Flag = "demo_check"})
 WT:Slider({Title = "Slider", Flag = "demo_slider", Step = 1, Value = {Min = 0, Max = 100, Default = 40}, Callback = function(v) print(v) end})
 WT:Dropdown({Title = "Dropdown", Flag = "demo_dd", Values = {"One", "Two", "Three"}, Value = "Two", Callback = function(v) print(v) end})
+-- liquid glass switch (WindUI style, theme coloured): press = thumb grows, drag it, or just tap
+WT:Toggle({Title = "Liquid switch", Desc = "drag the thumb or tap", Type = "Liquid", Value = true, Icon = "lucide:check", Flag = "demo_liquid",
+    Callback = function(v) print("liquid", v) end})
+-- the same switch as a standalone part: GGDM.LiquidSwitch.New({Parent = someFrame, Value = false, Callback = function(on) end})
+WT:Slider({Title = "Liquid slider", Desc = "glass thumb while you hold it", Type = "Liquid", Value = {Min = 0, Max = 100, Default = 40}, Step = 1,
+    Flag = "demo_liquid_slider", Callback = function(v) print("liquid slider", v) end})
 WT:Colorpicker({Title = "Colorpicker", Flag = "demo_color", Default = Color3.fromRGB(139, 92, 246), Transparency = 0, Callback = function(c, a) print(c, a) end})
 WT:Input({Title = "Input", Flag = "demo_input", Placeholder = "type here"})
 WT:Keybind({Title = "Keybind", Flag = "demo_key", Value = "F", Callback = function() print("key") end})
