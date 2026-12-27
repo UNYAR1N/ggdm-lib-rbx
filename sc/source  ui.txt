@@ -4351,7 +4351,7 @@ function Win:Destroy(instant)
 
     self.IntroDir, self.IntroStart = -1, os.clock()
     if self.CurrentTab then
-        for i, c in ipairs(self.CurrentTab.Cards) do
+        for i, c in ipairs(self:_IntroCards(self.CurrentTab)) do
             if i <= 20 then
                 task.delay((i - 1) * 0.02, function()
                     Tween(c, 0.3, {Position = UDim2.fromOffset(-60, 0)}, QUINT, IN)
@@ -4588,9 +4588,17 @@ function Win:SelectTab(tab)
     end
 end
 
+function Win:_IntroCards(tab)                         -- top-level cards only (a group's inner cards ride along with the group)
+    local list, g = {}, tab._grouped
+    for _, card in ipairs(tab.Cards) do
+        if not (g and g[card]) then list[#list + 1] = card else card.Position = UDim2.fromOffset(0, 0) end
+    end
+    return list
+end
+
 function Win:_AnimatePage(tab)
     tab.Page.CanvasPosition = Vector2.zero
-    for i, card in ipairs(tab.Cards) do
+    for i, card in ipairs(self:_IntroCards(tab)) do
         if i <= 20 then
             card.Position = UDim2.fromOffset(40, 0)
             task.delay((i - 1) * 0.03, function()
@@ -4629,6 +4637,16 @@ end
 
 function Container:_Track(card, outer, title, tip)
     table.insert(self.Tab.Cards, card)
+    local c = self
+    while c do                                        -- cards inside a group move together with the group, not on their own
+        if c._InGroup then
+            local t = self.Tab
+            t._grouped = t._grouped or {}
+            t._grouped[card] = true
+            break
+        end
+        c = c._Up
+    end
     if title and outer then table.insert(self.Tab.Search, {Text = string.lower(title), Outer = outer}) end
     if tip then self.Window:_Tooltip(card, tip) end
 end
@@ -4727,7 +4745,8 @@ function Container:AddGroup(cfg)
             if h ~= curH then Apply(h) end
         end
     end)
-    local group = setmetatable({Window = self.Window, Tab = self.Tab, Page = self.Page, Holder = Body, Order = 0, Elements = {}, _Up = self}, Container)
+    self:_Track(Box)
+    local group = setmetatable({Window = self.Window, Tab = self.Tab, Page = self.Page, Holder = Body, Order = 0, Elements = {}, _Up = self, _InGroup = true}, Container)
     local function SetCollapsed(v, quiet)
         collapsed = v and true or false
         animTok = animTok + 1
