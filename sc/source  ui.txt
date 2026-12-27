@@ -5168,6 +5168,8 @@ function LQ.New(cfg)
         local dragged, cancelled, pressed = false, false, false
         local scroller = Container:FindFirstAncestorOfClass("ScrollingFrame")
         local locked = false
+        local sc0 = scroller and scroller.CanvasPosition.Y or 0
+        local function Scrolled() return scroller ~= nil and math.abs(scroller.CanvasPosition.Y - sc0) > 2 end
         local function Show() if not pressed and not cancelled then pressed = true; T.Press() end end
         local function Done()
             LQ.Dragging = false
@@ -5183,13 +5185,13 @@ function LQ.New(cfg)
             elseif ic.UserInputType ~= Enum.UserInputType.MouseMovement then return end
             local dx, dy = ic.Position.X - sx, ic.Position.Y - sy
             if not dragged then
-                if touch and math.abs(dy) > 10 and math.abs(dy) > math.abs(dx) then          -- the page is being scrolled
+                if touch and (Scrolled() or (math.abs(dy) > 8 and math.abs(dy) * 1.4 >= math.abs(dx))) then          -- the page is being scrolled
                     cancelled = true
                     if pressed then T.Release() end
                     Done()
                     return
                 end
-                if math.abs(dx) > 8 and math.abs(dx) >= math.abs(dy) then
+                if math.abs(dx) > 8 and math.abs(dx) > math.abs(dy) * 1.5 then
                     dragged = true
                     Show()
                     if scroller then scroller.ScrollingEnabled = false; locked = true end
@@ -5209,9 +5211,10 @@ function LQ.New(cfg)
             local moved = math.max(math.abs(ie.Position.X - sx), math.abs(ie.Position.Y - sy))
             Done()
             if cancelled then return end
+            if touch and Scrolled() then T.Release(); return end
             T.Release()                                   -- hide the glass first, then change the colour under the white overlay
             if dragged then sw:Set(Thumb.Position.X.Offset + BW / 2 > TW / 2, true, false)
-            elseif moved <= 10 then sw:Set(not sw.Value, true, false) end
+            elseif moved <= 6 then sw:Set(not sw.Value, true, false) end
         end)
     end
     Hitbox.InputBegan:Connect(function(input)
@@ -5304,6 +5307,10 @@ function LS.New(cfg)
         local sx, sy = input.Position.X, input.Position.Y
         local scroller = Container:FindFirstAncestorOfClass("ScrollingFrame")
         local active, cancelled, locked = not touch, false, false
+        local sc0 = scroller and scroller.CanvasPosition.Y or 0
+        local function Scrolled() return scroller ~= nil and math.abs(scroller.CanvasPosition.Y - sc0) > 2 end
+        -- a finger may only DRAG when it landed on the thumb; anywhere else on the track it is a tap-to-set at most
+        local onThumb = not touch or math.abs(sx - (Thumb.AbsolutePosition.X + Thumb.AbsoluteSize.X / 2)) <= BW / 2 + 12
         local function Pos() return touch and input.Position.X or UserInputService:GetMouseLocation().X end
         local function Update()
             if span <= 0 then return end
@@ -5336,8 +5343,9 @@ function LS.New(cfg)
             if cancelled then return end
             if not active then
                 local dx, dy = input.Position.X - sx, input.Position.Y - sy
-                if math.abs(dy) > 10 and math.abs(dy) > math.abs(dx) then cancelled = true; Stop(); return end
-                if math.abs(dx) > 8 and math.abs(dx) >= math.abs(dy) then Activate() end
+                if Scrolled() or (math.abs(dy) > 8 and math.abs(dy) * 1.4 >= math.abs(dx)) then cancelled = true; Stop(); return end
+                if onThumb and math.abs(dx) > 8 and math.abs(dx) > math.abs(dy) * 1.5 then Activate()
+                elseif not onThumb and math.abs(dx) > 10 then cancelled = true; Stop() end
                 return
             end
             Update()
@@ -5350,7 +5358,7 @@ function LS.New(cfg)
             Stop()
             if cancelled then return end
             if not wasActive then
-                if moved <= 10 then Update() end                                                     -- a plain tap on the track sets the value
+                if moved <= 6 and not Scrolled() then Update() end                                                     -- a plain tap on the track sets the value
                 return
             end
             Place(Frac(last), 0.2)                                                                  -- settle on the snapped value
