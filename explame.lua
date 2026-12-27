@@ -320,12 +320,16 @@ WT:Slider({Title = "Liquid slider", Desc = "glass thumb while you hold it", Type
 -- Video: convert a picture/clip with index.html (colour-frame converter), upload the .json and .wav somewhere with a raw link, then:
 -- WT:AddVideo({Title = "Clip", Json = "https://raw.githubusercontent.com/you/repo/main/clip.json", Sound = "https://raw.githubusercontent.com/you/repo/main/clip.wav", Height = 220})
 -- tab:AddVideo draws the clip inside a GGDM window; GGDM.Video.New draws it in any Frame
+WT:AddParagraph({
+    Title = "beta frame",
+    Content = "Video Frame lib is in beta test please wait util 100% working to use",
+})
 WT:AddVideo({
     Title = "my3498p5tysb1",
     Json = "https://techtools.cz/paste-api/pastes/vidde/raw",
     Height = 220,
     Loop = true,
-    Autoplay = true,
+    Autoplay = false,
 })
 
 -- stand-alone:
