@@ -248,7 +248,7 @@ local S_SWITCH = "rbxasset://sounds/switch.wav"
 local S_PING   = "rbxasset://sounds/electronicpingshort.wav"
 local S_SWOOSH = "rbxasset://sounds/swoosh.wav"
 
-local SFX_VER, SFX_DIR = "v2", "GGDM_SFX"
+local SFX_VER, SFX_DIR = "v1", "GGDM_SFX"
 local BELL = {{1, 1}, {2.76, 0.32}, {5.4, 0.1}}   -- small, clear bell-like harmonics
 local SOFT = {{1, 1}, {2, 0.22}}
 
@@ -270,8 +270,9 @@ local SFX_DEFS = {
     poweroff = {0.50, {{len = 0.50, f0 = 520, f1 = 60, k = 6, a = 0.01, h = SOFT}}},
 }
 
-local function SynthWav(dur, notes)
+local function SynthWav(dur, notes, lazy)
     local RATE, TAU = 24000, math.pi * 2
+    local function Breathe(i) if lazy and i % 3000 == 0 then task.wait() end end
     local n = math.floor(dur * RATE)
     local buf = {}
     for i = 1, n do buf[i] = 0 end
@@ -283,6 +284,7 @@ local function SynthWav(dur, notes)
         for i = 0, len - 1 do
             local idx = s0 + i + 1
             if idx > n then break end
+            Breathe(i)
             local t = i / RATE
             ph = ph + TAU * f0 * ratio ^ (i / len) / RATE
             local v = 0
@@ -297,6 +299,7 @@ local function SynthWav(dur, notes)
     local scale = peak > 0 and (0.9 / peak) or 0
     local chunks, CH = {}, 2048
     for i = 1, n, CH do
+        if lazy and math.floor(i / CH) % 2 == 0 then task.wait() end
         local t = {}
         for j = i, math.min(i + CH - 1, n) do
             t[#t + 1] = string.pack("<i2", math.floor(math.clamp(buf[j] * scale, -1, 1) * 32767))
@@ -315,13 +318,9 @@ local function BuildSfx()
     for name, d in pairs(SFX_DEFS) do
         pcall(function()
             local path = SFX_DIR .. "/" .. SFX_VER .. "_" .. name .. ".wav"
-            -- a cached file that is missing, cut short or corrupted (it plays as noise / not at all) is written again
-            local good = false
-            if typeof(isfile) == "function" and isfile(path) and typeof(readfile) == "function" then
-                local okr, raw = pcall(readfile, path)
-                good = okr and type(raw) == "string" and #raw == math.floor(d[1] * 24000) * 2 + 44 and string.sub(raw, 1, 4) == "RIFF"
+            if not (typeof(isfile) == "function" and isfile(path)) then
+                writefile(path, SynthWav(d[1], d[2]))
             end
-            if not good then writefile(path, SynthWav(d[1], d[2])) end
             out[name] = getcustomasset(path)
         end)
     end
@@ -374,7 +373,7 @@ function GGDM:SetSound(name, v)
     local base = GGDM.Sounds[name] or {}
     local d = {}
     for k, x in pairs(base) do d[k] = x end
-    d.Bad = nil
+    d.Bad, d.Ok, d.Fails, d.Probing = nil, nil, 0, nil
     local raw = v
     if type(v) == "table" then for k, x in pairs(v) do d[k] = x end; raw = v.Id; if raw == nil then raw = base.Id end
     elseif v == nil then raw = base.Id end
@@ -401,7 +400,28 @@ function GGDM:Play(name, speedMul, volMul)
     pcall(function()
         local s = Instance.new("Sound")
         s.Name = "GGDM_Sfx"
-        local sid = GGDM.NormalizeSoundId((d.Bad and d.Fallback) or d.Id)
+        if d.Bad and now - (d.BadAt or 0) > 40 then d.Bad, d.Fails, d.Ok = nil, 0, nil end      -- try the real asset again after a while
+        -- Never silent: until the real asset is confirmed loaded (preload or a muted probe) the synthesized fallback plays instead.
+        local real = d.Ok or not d.Fallback
+        if not real and not d.Bad and not d.Probing then
+            d.Probing = true
+            task.spawn(function()
+                pcall(function()
+                    local ps = Instance.new("Sound")
+                    ps.Name = "GGDM_Probe"; ps.Volume = 0; ps.SoundId = GGDM.NormalizeSoundId(d.Id) or ""; ps.Parent = SoundService
+                    local t = 0
+                    while t < 6 and not ps.IsLoaded do t = t + 0.1; task.wait(0.1) end
+                    if ps.IsLoaded and (ps.TimeLength or 1) > 0 then d.Ok, d.Fails = true, 0
+                    else
+                        d.Fails = (d.Fails or 0) + 1
+                        if d.Fails >= 2 then d.Bad, d.BadAt = true, os.clock() end
+                    end
+                    ps:Destroy()
+                end)
+                d.Probing = false
+            end)
+        end
+        local sid = GGDM.NormalizeSoundId(((d.Bad or not real) and d.Fallback) or d.Id) or GGDM.NormalizeSoundId(d.Id)
         if not sid then s:Destroy() return end
         s.SoundId = sid
         s.Volume = math.min((d.Volume or 0.5) * (volMul or 1) * GGDM.Volume * (GGDM.SfxGain or 1), 10)
@@ -412,15 +432,42 @@ function GGDM:Play(name, speedMul, volMul)
         s:Play()
         s.Ended:Connect(function() s:Destroy() end)
         task.delay(5, function() if s.Parent then s:Destroy() end end)
-        -- an asset that never loads (deleted / moderated / no access) would stay silent forever: switch to the synthesized sound
-        if d.Fallback and not d.Bad and sid == d.Id then
-            task.delay(2.5, function()
-                pcall(function() if s.Parent and s.IsLoaded == false and s.TimeLength == 0 then d.Bad = true end end)
-            end)
-        end
     end)
 end
 local function Sfx(name, speedMul, volMul) GGDM:Play(name, speedMul, volMul) end
+
+-- GGDM:TestSounds() prints, for every UI sound, whether its asset loads (and the length) - shows which ids are dead / not allowed for you.
+-- A sound whose asset does not load is replaced by its synthesized fallback automatically. Returns the result table.
+function GGDM:TestSounds(quiet)
+    local res = {}
+    local names = {}
+    for k in pairs(GGDM.Sounds) do names[#names + 1] = k end
+    table.sort(names)
+    for _, k in ipairs(names) do
+        local d = GGDM.Sounds[k]
+        local id = GGDM.NormalizeSoundId(d.Id)
+        local r = {Name = k, Id = id or "", Loaded = false, Length = 0, Fallback = d.Fallback ~= nil, Bad = d.Bad == true}
+        res[#res + 1] = r
+        if id and id ~= "" then
+            task.spawn(function()
+                local s = Instance.new("Sound")
+                s.Name = "GGDM_Test"; s.SoundId = id; s.Volume = 0; s.Parent = SoundService
+                local t = 0
+                while t < 6 and not s.IsLoaded do t = t + 0.1; task.wait(0.1) end
+                r.Loaded, r.Length = s.IsLoaded == true, s.TimeLength or 0
+                if not r.Loaded and d.Fallback then d.Bad, d.BadAt = true, os.clock(); r.Bad = true end
+                pcall(function() s:Destroy() end)
+            end)
+        end
+    end
+    task.delay(7, function()
+        if quiet then return end
+        for _, r in ipairs(res) do
+            print(string.format("[GGDM sound] %-12s %-30s %s  %.2fs%s", r.Name, r.Id, r.Loaded and "LOADED " or "FAILED ", r.Length, r.Bad and "  -> using fallback" or ""))
+        end
+    end)
+    return res
+end
 
 --==================== Localization ====================--
 -- English text is the key: GGDM.Locales[code][english text] = translation.
@@ -4241,7 +4288,9 @@ function Win:_Preload(done)
         if finished then return end
         finished = true
         for _, d in pairs(GGDM.Sounds) do
-            if d.Id and failed[d.Id] and d.Fallback then d.Bad = true end     -- failed to load -> use the synthesized sound instead
+            -- only a hard failure counts (a time-out on a busy connection says nothing about the asset); it is retried after 40 s
+            if d.Id and failed[d.Id] == "fail" and d.Fallback then d.Bad, d.BadAt = true, os.clock()
+            elseif d.Id and failed[d.Id] == "ok" then d.Ok = true end
         end
         for _, s in ipairs(items) do pcall(function() s:Destroy() end) end
         done()
@@ -4250,7 +4299,8 @@ function Win:_Preload(done)
         pcall(function()
             CP:PreloadAsync(items, function(id, status)
                 count = count + 1
-                if status ~= Enum.AssetFetchStatus.Success then failed[id] = true end
+                if status == Enum.AssetFetchStatus.Failure then failed[id] = "fail"
+                elseif status == Enum.AssetFetchStatus.Success then failed[id] = "ok" end
                 self:_LoaderSet(count, total)
             end)
         end)
@@ -4936,6 +4986,417 @@ function Container:AddToggle(cfg)
     Btn.MouseButton1Click:Connect(function() Set(not state) end)
     if cfg.Default then Set(true, cfg.SilentDefault) end
     return self:_Flag(cfg, {Set = function(_, v) Set(v) end, Get = function() return state end}, "Toggle")
+end
+
+--==================== Liquid switch + slider (GGDM.LiquidSwitch / GGDM.LiquidSlider) ====================--
+-- WindUI's glass toggle, ported 1:1: squircle track, a white pill thumb that grows to 1.5x while it is pressed and shows the animated
+-- "liquid glass" spritesheet (80 frames that follow the thumb), drag with finger / mouse, tap to flip, Back-eased slide.
+-- The slider is built from the very same thumb (LQ.Thumb), so both feel identical.
+-- Colours come from the GGDM theme: track = Text (15%), on / fill = Accent, thumb = White, glass base = Surface2.
+--   local sw = GGDM.LiquidSwitch.New({Parent = frame, Value = false, Callback = function(on) end, Icon = "check"})
+--   sw.Frame   sw:Set(on, fireCallback, instant)   sw:Get()   sw:Toggle()   sw.Locked = true
+--   local sl = GGDM.LiquidSlider.New({Parent = frame, Min = 0, Max = 100, Default = 40, Step = 1, Width = 170, Textbox = true, Callback = function(v) end})
+--   sl.Frame   sl:Set(v, fire)   sl:Get()   sl:SetMin(n)   sl:SetMax(n)   sl.Locked = true
+--   Tab:AddLiquidToggle({...}) / Tab:Toggle({Type = "Liquid"})      Tab:AddLiquidSlider({...}) / Tab:Slider({Type = "Liquid"})
+do
+local LQ = {Dragging = false}
+GGDM.LiquidSwitch = LQ
+local LS = {Holding = nil}
+GGDM.LiquidSlider = LS
+local RunService = game:GetService("RunService")
+
+local H = 1024 / 2
+local SHAPES = {
+    Circle = {Image = "rbxassetid://111665032676235", Rect = Rect.new(H, H, H, H), Radius = H},
+    CircleOutline = {Image = "rbxassetid://108556680453287", Rect = Rect.new(H, H, H, H), Radius = H},
+    CircleGlass = {Image = "rbxassetid://95600044758841", Rect = Rect.new(H, H, H, H), Radius = H},
+    SquircleH = {Image = "rbxassetid://125083578015333", Rect = Rect.new(H, 650 / 2, H, 650 / 2), Radius = 650 / 2},
+    SquircleHOutline = {Image = "rbxassetid://107043713170567", Rect = Rect.new(H, 650 / 2, H, 650 / 2), Radius = 650 / 2},
+    SquircleHGlass = {Image = "rbxassetid://84819521201001", Rect = Rect.new(H, 650 / 2, H, 650 / 2), Radius = 650 / 2},
+    SquircleV = {Image = "rbxassetid://124965260437653", Rect = Rect.new(650 / 2, H, 650 / 2, H), Radius = 650 / 2},
+    SquircleVOutline = {Image = "rbxassetid://88808835404198", Rect = Rect.new(650 / 2, H, 650 / 2, H), Radius = 650 / 2},
+    SquircleVGlass = {Image = "rbxassetid://124982801466667", Rect = Rect.new(650 / 2, H, 650 / 2, H), Radius = 650 / 2},
+    Squircle = {Image = "rbxassetid://89641024074289", Rect = Rect.new(460, 460, 460, 460), Radius = 620 / 2},
+    SquircleOutline = {Image = "rbxassetid://74029063732681", Rect = Rect.new(H, H, H, H), Radius = 620 / 2},
+    SquircleGlass = {Image = "rbxassetid://131126436897551", Rect = Rect.new(H, H, H, H), Radius = 620 / 2},
+}
+local GLASS = {Id = "rbxassetid://77297718671545", MirroredId = "rbxassetid://92258969882244", Size = Vector2.new(102, 128), Total = 80, Cols = 10}
+local SQ_RATIO = (620 / 2) / 1024
+
+-- rounded shape that picks the right 9-slice image for its size (same rules as WindUI's DynamicShape; the sizes here are fixed pixels)
+local function Shape(radius, kind, w, h, props, children)
+    local m = math.min(w, h)
+    local ratio = (radius ~= 0 and radius or m / 2) / m
+    local base
+    if w > h then base = ratio >= SQ_RATIO and "SquircleH" or "Squircle"
+    elseif w < h then base = ratio >= SQ_RATIO and "SquircleV" or "Squircle"
+    else base = ratio >= SQ_RATIO and "Circle" or "Squircle" end
+    local sh = SHAPES[base .. (kind or "")]
+    local p = {Image = sh.Image, ScaleType = Enum.ScaleType.Slice, SliceCenter = sh.Rect,
+        SliceScale = math.max(radius / sh.Radius, 0.0001), BackgroundTransparency = 1, BorderSizePixel = 0}
+    for k, v in pairs(props or {}) do p[k] = v end
+    return Create("ImageLabel", p, children)
+end
+LQ.Shape = Shape
+
+local function GlassFrame(t)
+    local S = GLASS
+    local frame
+    if t <= 0.4 then frame = math.floor((t / 0.4) * (S.Total - 1))
+    elseif t < 0.6 then frame = S.Total - 1
+    else frame = math.floor(((t - 0.6) / 0.4) * (S.Total - 1)) end
+    frame = math.clamp(frame, 0, S.Total - 1)
+    local mirrored = t >= 0.6
+    if mirrored then frame = (S.Total - 1) - frame end
+    return mirrored and S.MirroredId or S.Id, S.Size, Vector2.new((frame % S.Cols) * S.Size.X, math.floor(frame / S.Cols) * S.Size.Y)
+end
+
+local function Quint(o, t, p) Tween(o, t, p, Enum.EasingStyle.Quint, Enum.EasingDirection.Out) end
+
+-- the glass thumb used by both widgets. T.Frame = holder (position it), T.Sprite(t) = glass frame for t 0..1,
+-- T.Color(on) = glass colour, T.Press() / T.Release() = grow + turn to glass / back
+function LQ.Thumb(parent, BW, BH, R, icon)
+    local T = {}
+    local IconImg
+    if icon and icon ~= "" then
+        IconImg = Create("ImageLabel", {Size = UDim2.fromOffset(BH - 7, BH - 7), BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), ImageTransparency = 1, ImageColor3 = Color3.new(0, 0, 0), ZIndex = 3})
+        GGDM.ResolveIcon(icon, function(img, off, size)
+            if img and IconImg then
+                IconImg.Image = img
+                if off then IconImg.ImageRectOffset = off end
+                if size then IconImg.ImageRectSize = size end
+            end
+        end)
+    end
+    local Glass = Create("ImageLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Name = "Glass", ImageTransparency = 0.85,
+        ImageColor3 = Theme.Text}, {Create("UICorner", {CornerRadius = UDim.new(1, 0)})})
+    local Overlay = Shape(R, "", BW, BH, {Size = UDim2.fromScale(1, 1), Name = "BarOverlay", ImageColor3 = Theme.White, ZIndex = 999})
+    local Highlight = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1,
+        Name = "Highlight"}, {
+        Shape(9999, "Glass", BW + 1, BH + 1, {Size = UDim2.new(1, 1, 1, 1), ImageColor3 = Color3.new(1, 1, 1), Name = "SquircleGlass",
+            ImageTransparency = 0.5, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}),
+        Shape(R, "", BW, BH, {Size = UDim2.fromScale(1, 1), Name = "GlassBackground", ImageTransparency = 0, ImageColor3 = Theme.Surface2, ZIndex = -1}),
+        Glass, Overlay})
+    local Scale = Create("UIScale", {Scale = 1})
+    local Bar = Shape(R, "", BW, BH, {Size = UDim2.fromScale(1, 1), ImageTransparency = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5), Name = "Bar"}, {Highlight, Scale})
+    if IconImg then IconImg.Parent = Bar end
+    T.Frame = Shape(R, "", BW, BH, {Size = UDim2.fromOffset(BW, BH), AnchorPoint = Vector2.new(0, 0.5), ImageTransparency = 1, Name = "Frame",
+        Parent = parent}, {Bar})
+    T.Icon, T.Glass, T.Overlay = IconImg, Glass, Overlay
+
+    function T.Sprite(t)
+        local id, size, off = GlassFrame(t)
+        Glass.Image, Glass.ImageRectSize, Glass.ImageRectOffset = id, size, off
+    end
+    -- the glass only changes colour while it is hidden under the white overlay (otherwise the old colour lingers for a moment)
+    function T.Color(on, instant)
+        local c, tr = on and Theme.Accent or Theme.Text, on and 0 or 0.85
+        if instant then Glass.ImageColor3, Glass.ImageTransparency = c, tr
+        else Quint(Glass, 0.08, {ImageColor3 = c, ImageTransparency = tr}) end
+    end
+    function T.Press()
+        Quint(Scale, 0.28, {Scale = 1.5})
+        Quint(Overlay, 0.28, {ImageTransparency = 0.86})
+    end
+    function T.Release()
+        Quint(Scale, 0.2, {Scale = 1})
+        Quint(Overlay, 0.08, {ImageTransparency = 0})
+    end
+    T.Sprite(0)
+    return T
+end
+
+--==== switch ====--
+function LQ.New(cfg)
+    cfg = cfg or {}
+    local TW, TH, BW, BH, R = 52, 24, 30, 20, 12            -- track / thumb size (WindUI "new element" layout)
+    local sw = {Value = cfg.Value and true or false, Locked = false}
+    local cb = cfg.Callback
+
+    local Container = Create("Frame", {Size = UDim2.fromOffset(TW, TH + 2), BackgroundTransparency = 1, AnchorPoint = cfg.AnchorPoint,
+        Position = cfg.Position, LayoutOrder = cfg.LayoutOrder or 0, ZIndex = cfg.ZIndex or 5, Parent = cfg.Parent})
+    sw.Frame = Container
+
+    local Layer = Shape(R, "", TW, TH, {Size = UDim2.fromScale(1, 1), Name = "Layer", ImageColor3 = Theme.Accent, ImageTransparency = 1})
+    local Stroke = Shape(R, "Outline", TW, TH, {Size = UDim2.fromScale(1, 1), Name = "Stroke", ImageColor3 = Color3.new(1, 1, 1), ImageTransparency = 1},
+        {Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1)})})})
+    local Hitbox = Create("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Position = UDim2.fromScale(0.5, 0.5),
+        AnchorPoint = Vector2.new(0.5, 0.5), Name = "Hitbox", Text = "", ZIndex = 4})
+    local Track = Shape(R, "", TW, TH, {ImageTransparency = 0.85, ImageColor3 = Theme.Text, Size = UDim2.fromOffset(TW, TH),
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Name = "ToggleFrame", Parent = Container}, {Layer, Stroke})
+    local T = LQ.Thumb(Track, BW, BH, R, cfg.Icon)
+    local Thumb = T.Frame
+    Thumb.Position = UDim2.new(0, 2, 0.5, 0)
+    Hitbox.Parent = Track
+    local maxX = TW - BW - 2
+
+    -- sw:Set(on, fire, instant): fire = true runs the callback; instant = true jumps without animation
+    function sw:Set(on, fire, instant)
+        on = on and true or false
+        local changed = self.Value ~= on
+        self.Value = on
+        T.Color(on, instant)
+        if instant then
+            Thumb.Position = UDim2.new(0, on and maxX or 2, 0.5, 0)
+            Layer.ImageTransparency = on and 0 or 1
+        else
+            Tween(Thumb, 0.35, {Position = UDim2.new(0, on and maxX or 2, 0.5, 0)}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+            Tween(Layer, 0.12, {ImageTransparency = on and 0 or 1})
+        end
+        if T.Icon then Tween(T.Icon, 0.1, {ImageTransparency = on and 0 or 1}) end
+        T.Sprite(on and 1 or 0)
+        if fire and changed then Sfx("Toggle", on and 1.05 or 0.93) end
+        if fire and cb then task.spawn(pcall, cb, on) end
+    end
+    function sw:Get() return self.Value end
+    function sw:Toggle(fire) self:Set(not self.Value, fire ~= false) end
+    function sw:Destroy() if LQ.Dragging == self then LQ.Dragging = false end Container:Destroy() end
+
+    -- Gesture rules (so a swipe that only passes over the switch never flips or drags it):
+    --   * a touch is a TAP only if the finger barely moved; mostly-vertical movement = scrolling the page -> everything is cancelled
+    --   * it becomes a DRAG only once the finger moved sideways (> 8 px, more sideways than up/down); the page scroll is locked then
+    --   * the glass look starts 0.1 s after a touch begins, so a quick swipe does not even flash it
+    local dragC, endC
+    local function Animate(input)
+        if LQ.Dragging or sw.Locked then return end
+        LQ.Dragging = sw
+        local touch = input.UserInputType == Enum.UserInputType.Touch
+        local sx, sy = input.Position.X, input.Position.Y
+        local startX = Thumb.Position.X.Offset
+        local dragged, cancelled, pressed = false, false, false
+        local scroller = Container:FindFirstAncestorOfClass("ScrollingFrame")
+        local locked = false
+        local function Show() if not pressed and not cancelled then pressed = true; T.Press() end end
+        local function Done()
+            LQ.Dragging = false
+            if dragC then dragC:Disconnect(); dragC = nil end
+            if endC then endC:Disconnect(); endC = nil end
+            if locked and scroller then scroller.ScrollingEnabled = true end
+        end
+        if touch then task.delay(0.1, function() if LQ.Dragging == sw then Show() end end) else Show() end
+        if dragC then dragC:Disconnect() end
+        dragC = UserInputService.InputChanged:Connect(function(ic)
+            if LQ.Dragging ~= sw or cancelled then return end
+            if touch then if ic ~= input then return end
+            elseif ic.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+            local dx, dy = ic.Position.X - sx, ic.Position.Y - sy
+            if not dragged then
+                if touch and math.abs(dy) > 10 and math.abs(dy) > math.abs(dx) then          -- the page is being scrolled
+                    cancelled = true
+                    if pressed then T.Release() end
+                    Done()
+                    return
+                end
+                if math.abs(dx) > 8 and math.abs(dx) >= math.abs(dy) then
+                    dragged = true
+                    Show()
+                    if scroller then scroller.ScrollingEnabled = false; locked = true end
+                else
+                    return
+                end
+            end
+            local nx = math.max(2, math.min(startX + dx, maxX))
+            T.Sprite(math.clamp((nx - 2) / (TW - BW - 4), 0, 1))
+            Quint(Thumb, 0.12, {Position = UDim2.new(0, nx, 0.5, 0)})
+        end)
+        if endC then endC:Disconnect() end
+        endC = UserInputService.InputEnded:Connect(function(ie)
+            if LQ.Dragging ~= sw then return end
+            if ie.UserInputType ~= Enum.UserInputType.MouseButton1 and ie.UserInputType ~= Enum.UserInputType.Touch then return end
+            if touch and ie ~= input then return end
+            local moved = math.max(math.abs(ie.Position.X - sx), math.abs(ie.Position.Y - sy))
+            Done()
+            if cancelled then return end
+            T.Release()                                   -- hide the glass first, then change the colour under the white overlay
+            if dragged then sw:Set(Thumb.Position.X.Offset + BW / 2 > TW / 2, true, false)
+            elseif moved <= 10 then sw:Set(not sw.Value, true, false) end
+        end)
+    end
+    Hitbox.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then Animate(input) end
+    end)
+    Hitbox.MouseEnter:Connect(function() Sfx("Hover") end)
+
+    sw:Set(sw.Value, false, true)
+    return sw
+end
+
+--==== slider (same track + thumb as the switch) ====--
+function LS.New(cfg)
+    cfg = cfg or {}
+    local sl = {Min = cfg.Min or 0, Max = cfg.Max or 100, Step = cfg.Step or cfg.Increment or 1, Locked = false}
+    local cb = cfg.Callback
+    local isFloat = sl.Step % 1 ~= 0
+    local hasBox = cfg.Textbox ~= false
+    local W, TBW, TH, BW, BH, R = cfg.Width or 170, 40, 24, 30, 20, 12
+    local TRW = hasBox and (W - TBW - 8) or W                  -- track width
+    local span = TRW - BW - 4                                   -- how far the thumb travels
+
+    local function Fmt(v) if isFloat then return tonumber(string.format("%.2f", v)) end return math.floor(v + 0.5) end
+    local function Snap(raw) return math.clamp(sl.Min + math.floor((raw - sl.Min) / sl.Step + 0.5) * sl.Step, sl.Min, sl.Max) end
+    local function Frac(v) return sl.Max > sl.Min and math.clamp((v - sl.Min) / (sl.Max - sl.Min), 0, 1) or 0 end
+    local last = math.clamp(cfg.Default or sl.Min, sl.Min, sl.Max)
+    sl.Value = Fmt(last)
+
+    local Container = Create("Frame", {Size = UDim2.fromOffset(W, TH + 4), BackgroundTransparency = 1, AnchorPoint = cfg.AnchorPoint,
+        Position = cfg.Position, LayoutOrder = cfg.LayoutOrder or 0, ZIndex = cfg.ZIndex or 5, Parent = cfg.Parent},
+        {Create("UIListLayout", {Padding = UDim.new(0, 8), FillDirection = Enum.FillDirection.Horizontal,
+            VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder})})
+    sl.Frame = Container
+    local Box = Create("TextBox", {Size = UDim2.fromOffset(TBW, 24), TextXAlignment = Enum.TextXAlignment.Left, Text = tostring(Fmt(last)),
+        TextColor3 = Theme.Text, TextTransparency = 0.4, TextSize = 15, Font = Fonts.Medium, BackgroundTransparency = 1, ClearTextOnFocus = false,
+        LayoutOrder = -1, Visible = hasBox, Parent = Container})
+    local Fill = Shape(R, "", TRW, TH, {Name = "Fill", Size = UDim2.fromOffset(TH, TH), ImageColor3 = Theme.Accent, ImageTransparency = 0})
+    local Track = Shape(R, "", TRW, TH, {ImageTransparency = 0.85, ImageColor3 = Theme.Text, Size = UDim2.fromOffset(TRW, TH), Name = "Track",
+        LayoutOrder = 0, Parent = Container}, {Fill})
+    local T = LQ.Thumb(Track, BW, BH, R, nil)
+    local Thumb = T.Frame
+    T.Color(true, true)
+    local Hit = Create("TextButton", {Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.new(1, 0, 0, 34), ZIndex = 5, Name = "Hitbox", Parent = Track})
+
+    local function Place(d, t)
+        local x = 2 + d * span
+        local pos, fs = UDim2.new(0, x, 0.5, 0), UDim2.fromOffset(math.clamp(x + BW, TH, TRW), TH)
+        if t and t > 0 then Quint(Thumb, t, {Position = pos}); Quint(Fill, t, {Size = fs})
+        else Thumb.Position, Fill.Size = pos, fs end
+        T.Sprite(d)
+    end
+    Place(Frac(last), 0)
+
+    local function Apply(v, t)
+        last = v
+        sl.Value = Fmt(v)
+        Box.Text = tostring(Fmt(v))
+        Place(Frac(v), t)
+    end
+    local function Fire(v) if cb then task.spawn(pcall, cb, Fmt(v)) end end
+
+    -- sl:Set(v, fire): fire = true runs the callback
+    function sl:Set(v, fire)
+        v = Snap(tonumber(v) or last)
+        if v ~= last then
+            Apply(v, 0.25)
+            if fire then Sfx("Tick", 0.8 + Frac(v) * 0.8); Fire(v) end
+        else
+            Box.Text = tostring(Fmt(v))
+        end
+    end
+    function sl:Get() return self.Value end
+    function sl:SetMax(n) self.Max = n; self:Set(math.min(last, n)); Apply(last, 0.1) end
+    function sl:SetMin(n) self.Min = n; self:Set(math.max(last, n)); Apply(last, 0.1) end
+    function sl:Destroy() if LS.Holding == self then LS.Holding = nil end Container:Destroy() end
+
+    Box.Focused:Connect(function() Sfx("Focus") end)
+    Box.FocusLost:Connect(function()
+        local n = tonumber(Box.Text)
+        if n and not sl.Locked then sl:Set(n, true) else Box.Text = tostring(Fmt(last)) end
+    end)
+
+    -- Same gesture rules as the switch: a touch only moves the value once the finger goes sideways; mostly vertical = page scroll = ignored.
+    local move, release
+    local function Press(input)
+        if sl.Locked or LS.Holding then return end
+        LS.Holding = sl
+        local touch = input.UserInputType == Enum.UserInputType.Touch
+        local sx, sy = input.Position.X, input.Position.Y
+        local scroller = Container:FindFirstAncestorOfClass("ScrollingFrame")
+        local active, cancelled, locked = not touch, false, false
+        local function Pos() return touch and input.Position.X or UserInputService:GetMouseLocation().X end
+        local function Update()
+            if span <= 0 then return end
+            local d = math.clamp((Pos() - Track.AbsolutePosition.X - BW / 2 - 2) / span, 0, 1)     -- the thumb centres under the finger
+            local v = Snap(sl.Min + d * (sl.Max - sl.Min))
+            Place(d, 0.06)                                                                          -- the thumb follows smoothly, the value snaps
+            if v ~= last then
+                last = v
+                sl.Value = Fmt(v)
+                Box.Text = tostring(Fmt(v))
+                Sfx("Tick", 0.8 + d * 0.8)
+                Fire(v)
+            end
+        end
+        local function Stop()
+            if move then move:Disconnect(); move = nil end
+            if release then release:Disconnect(); release = nil end
+            LS.Holding = nil
+            if locked and scroller then scroller.ScrollingEnabled = true end
+        end
+        local function Activate()
+            active = true
+            if scroller then scroller.ScrollingEnabled = false; locked = true end
+            T.Press()
+            Update()
+        end
+        if active then Activate() end
+        if move then move:Disconnect() end
+        move = RunService.RenderStepped:Connect(function()
+            if cancelled then return end
+            if not active then
+                local dx, dy = input.Position.X - sx, input.Position.Y - sy
+                if math.abs(dy) > 10 and math.abs(dy) > math.abs(dx) then cancelled = true; Stop(); return end
+                if math.abs(dx) > 8 and math.abs(dx) >= math.abs(dy) then Activate() end
+                return
+            end
+            Update()
+        end)
+        if release then release:Disconnect() end
+        release = UserInputService.InputEnded:Connect(function(e)
+            if e ~= input and not (not touch and e.UserInputType == Enum.UserInputType.MouseButton1) then return end
+            local wasActive = active
+            local moved = math.max(math.abs(e.Position.X - sx), math.abs(e.Position.Y - sy))
+            Stop()
+            if cancelled then return end
+            if not wasActive then
+                if moved <= 10 then Update() end                                                     -- a plain tap on the track sets the value
+                return
+            end
+            Place(Frac(last), 0.2)                                                                  -- settle on the snapped value
+            T.Release()
+        end)
+    end
+    Hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then Press(input) end
+    end)
+    Hit.MouseEnter:Connect(function() Sfx("Hover") end)
+    return sl
+end
+end
+
+function Container:AddLiquidSlider(cfg)
+    cfg = cfg or {}
+    local cb = cfg.Callback or function() end
+    local W = cfg.Width or 170
+    local Card = self:_Card(cfg.Description and 58 or 46, false, cfg.Title, cfg.Tooltip, true)
+    if cfg.Title then AddTitle(Card, cfg.Title, cfg.Description, W + 60) end
+    local sl = GGDM.LiquidSlider.New({Parent = Card, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), ZIndex = 6,
+        Min = cfg.Min, Max = cfg.Max, Default = cfg.Default, Step = cfg.Increment or cfg.Step, Width = cfg.Title and W or nil,
+        Textbox = cfg.Textbox, Callback = function(v) cb(v) end})
+    return self:_Flag(cfg, {
+        Set = function(_, v, silent) sl:Set(v, not silent) end,
+        Get = function() return sl:Get() end,
+        SetMax = function(_, n) sl:SetMax(n) end,
+        SetMin = function(_, n) sl:SetMin(n) end,
+    }, "LiquidSlider")
+end
+
+function Container:AddLiquidToggle(cfg)
+    cfg = cfg or {}
+    local cb = cfg.Callback or function() end
+    local Card = self:_Card(cfg.Description and 58 or 46, false, cfg.Title, cfg.Tooltip, true)
+    AddTitle(Card, cfg.Title or "Toggle", cfg.Description, 90)
+    local Btn = Create("TextButton", {Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 1, Parent = Card})
+    local sw = GGDM.LiquidSwitch.New({Parent = Card, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), ZIndex = 6,
+        Value = false, Icon = cfg.Icon, Callback = function(v) cb(v) end})
+    Btn.MouseButton1Click:Connect(function() sw:Toggle(true) end)
+    if cfg.Default then sw:Set(true, cfg.SilentDefault ~= true, cfg.SilentDefault == true) end
+    return self:_Flag(cfg, {
+        Set = function(_, v, silent) sw:Set(v, not silent) end,
+        Get = function() return sw.Value end,
+        Toggle = function() sw:Toggle(true) end,
+    }, "LiquidToggle")
 end
 
 function Container:AddCheckbox(cfg)
@@ -6235,6 +6696,7 @@ function Win:ListConfigs()
 end
 
 function Win:SetVolume(v) GGDM.Volume = math.clamp(v, 0, 1) end
+function Win:TestSounds() return GGDM:TestSounds() end
 function Win:SetSfxGain(v) GGDM.SfxGain = math.clamp(tonumber(v) or 1.6, 0, 6) end
 function Win:SetMusicDuck(v) GGDM.DuckAmount = v == false and 1 or math.clamp(tonumber(v) or 0.55, 0, 1) end
 function Win:SetMuted(v) GGDM.Muted = v and true or false end
@@ -6523,10 +6985,12 @@ local function Norm(method, cfg)
     if method == "AddButton" then
         if c.Image == nil and c.Icon ~= nil then c.Image = c.Icon end
         if c.Primary == nil and c.Variant == "Primary" then c.Primary = true end
+    elseif method == "AddLiquidToggle" then
+        if c.Default == nil then c.Default = c.Value end
     elseif method == "AddToggle" or method == "AddCheckbox" then
         if c.Default == nil then c.Default = c.Value end
         if c.Image == nil and c.Icon ~= nil then c.Image = c.Icon end
-    elseif method == "AddSlider" then
+    elseif method == "AddSlider" or method == "AddLiquidSlider" then
         local v = c.Value
         if type(v) == "table" then
             if c.Min == nil then c.Min = v.Min end
@@ -6753,7 +7217,7 @@ local function Gate(container, st, fn)
 end
 local GATED = {"Callback", "Changed", "OnChanged", "OnClick"}
 
-for _, m in ipairs({"AddParagraph", "AddLabel", "AddButton", "AddButtonRow", "AddToggle", "AddCheckbox", "AddSlider", "AddProgress",
+for _, m in ipairs({"AddParagraph", "AddLabel", "AddButton", "AddButtonRow", "AddToggle", "AddLiquidToggle", "AddCheckbox", "AddSlider", "AddLiquidSlider", "AddProgress",
     "AddSegmented", "AddDropdown", "AddTextbox", "AddKeybind", "AddColorPicker", "AddCode", "AddImage", "AddGroup", "AddSection",
     "AddDivider", "AddSpacer", "AddMusicLibrary", "AddHStack", "AddVStack", "AddViewport", "AddLanguagePicker"}) do
     local orig = Container[m]
@@ -6762,6 +7226,11 @@ for _, m in ipairs({"AddParagraph", "AddLabel", "AddButton", "AddButtonRow", "Ad
             local c = cfg
             if type(cfg) == "table" then c = Norm(m, cfg) end
             if m == "AddToggle" and type(c) == "table" and c.Type == "Checkbox" then return Container.AddCheckbox(self, c, ...) end
+            if m == "AddSlider" and type(c) == "table" and (c.Type == "Liquid" or c.Style == "Liquid") then return Container.AddLiquidSlider(self, c, ...) end
+            if m == "AddToggle" and type(c) == "table" and (c.Type == "Liquid" or c.Style == "Liquid") then
+                if c.Image ~= nil and c.Image == c.Icon then c.Image = nil end         -- Icon is the glyph inside the thumb here
+                return Container.AddLiquidToggle(self, c, ...)
+            end
             local st = {}
             if type(c) == "table" then
                 c.__st = st
@@ -6797,6 +7266,8 @@ Container.AddInput, Container.AddColorpicker, Container.AddProgressBar, Containe
 Container.Paragraph = function(self, c) return self:AddParagraph(c) end
 Container.Button = function(self, c) return self:AddButton(c) end
 Container.Toggle = function(self, c) return self:AddToggle(c) end
+Container.LiquidToggle = function(self, c) return self:AddLiquidToggle(c) end
+Container.LiquidSlider = function(self, c) return self:AddLiquidSlider(c) end
 Container.Slider = function(self, c) return self:AddSlider(c) end
 Container.ProgressBar = function(self, c) return self:AddProgress(c) end
 Container.Keybind = function(self, c) return self:AddKeybind(c) end
@@ -7771,8 +8242,14 @@ local function KeyCard(Parent, ks, o)
     end
     Fit(); Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit)
     Tween(Card, 0.35, {GroupTransparency = 0})
-    Tween(Card, 0.6, {Position = UDim2.fromScale(0.5, 0.5)}, QUINT)
-    Tween(Pop, 0.6, {Scale = 1}, BACK)
+    Tween(Card, 0.5, {Position = UDim2.fromScale(0.5, 0.5)}, QUINT)
+    Tween(Pop, 0.5, {Scale = 1}, QUINT)
+    if o.Expose then
+        o.Expose.Hide = function()                    -- smooth exit: fade + sink + shrink together
+            Tween(Card, 0.22, {GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, 16)}, QUINT, Enum.EasingDirection.In)
+            Tween(Pop, 0.22, {Scale = 0.94}, QUINT, Enum.EasingDirection.In)
+        end
+    end
     -- accent line on top
     Create("Frame", {Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = Theme.White, BorderSizePixel = 0, ZIndex = 5, Parent = Card},
         {Grad({Theme.Accent2, Theme.Accent, Theme.AccentDark}, 0)})
@@ -7919,16 +8396,19 @@ function KS:Prompt(win, o)
     Tween(Overlay, 0.3, {BackgroundTransparency = 0.3})
     local closed = false
     local handle = {}
+    local expose = {}
     local function Close()
         if closed then return end
         closed = true
         self._prompt = nil
         Sfx("DialogClose")
+        if expose.Hide then pcall(expose.Hide) end
+        Overlay.Active = false
         Tween(Overlay, 0.25, {BackgroundTransparency = 1})
-        task.delay(0.28, function() Overlay:Destroy(); if Gui then Gui:Destroy() end end)
+        task.delay(0.3, function() Overlay:Destroy(); if Gui then Gui:Destroy() end end)
     end
     handle.Close = Close
-    KeyCard(Holder, self, {Title = o.Title, Note = o.Note, GetKey = o.GetKey, Modal = true, OnDone = function(ok)
+    KeyCard(Holder, self, {Expose = expose, Title = o.Title, Note = o.Note, GetKey = o.GetKey, Modal = true, OnDone = function(ok)
         Close()
         if ok then
             self:Unlock()
