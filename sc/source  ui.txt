@@ -5109,6 +5109,16 @@ function LQ.Thumb(parent, BW, BH, R, icon)
 end
 
 --==== switch ====--
+-- true when the (touch) point really is on top of the gui object; stops a finger that slides in from elsewhere from "pressing" it
+function LQ.Inside(gui, input)
+    local ok, r = pcall(function()
+        local p, sz, pt = gui.AbsolutePosition, gui.AbsoluteSize, input.Position
+        return pt.X >= p.X - 6 and pt.X <= p.X + sz.X + 6 and pt.Y >= p.Y - 6 and pt.Y <= p.Y + sz.Y + 6
+    end)
+    return ok and r or not ok
+end
+function LQ.Busy() return LQ.Dragging or LQ.Holding or (GGDM.LiquidSlider and GGDM.LiquidSlider.Holding) end
+
 function LQ.New(cfg)
     cfg = cfg or {}
     local TW, TH, BW, BH, R = 52, 24, 30, 20, 12            -- track / thumb size (WindUI "new element" layout)
@@ -5160,7 +5170,7 @@ function LQ.New(cfg)
     --   * the glass look starts 0.1 s after a touch begins, so a quick swipe does not even flash it
     local dragC, endC
     local function Animate(input)
-        if LQ.Dragging or sw.Locked then return end
+        if LQ.Busy() or sw.Locked then return end
         LQ.Dragging = sw
         local touch = input.UserInputType == Enum.UserInputType.Touch
         local sx, sy = input.Position.X, input.Position.Y
@@ -5218,9 +5228,9 @@ function LQ.New(cfg)
         end)
     end
     Hitbox.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then Animate(input) end
+        if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and LQ.Inside(Hitbox, input) then Animate(input) end
     end)
-    Hitbox.MouseEnter:Connect(function() Sfx("Hover") end)
+    Hitbox.MouseEnter:Connect(function() if not LQ.Busy() then Sfx("Hover") end end)
 
     sw:Set(sw.Value, false, true)
     return sw
@@ -5301,7 +5311,7 @@ function LS.New(cfg)
     -- Same gesture rules as the switch: a touch only moves the value once the finger goes sideways; mostly vertical = page scroll = ignored.
     local move, release
     local function Press(input)
-        if sl.Locked or LS.Holding then return end
+        if sl.Locked or LS.Holding or LQ.Dragging then return end
         LS.Holding = sl
         local touch = input.UserInputType == Enum.UserInputType.Touch
         local sx, sy = input.Position.X, input.Position.Y
@@ -5366,7 +5376,7 @@ function LS.New(cfg)
         end)
     end
     Hit.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then Press(input) end
+        if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and LQ.Inside(Hit, input) then Press(input) end
     end)
     Hit.MouseEnter:Connect(function() Sfx("Hover") end)
     return sl
