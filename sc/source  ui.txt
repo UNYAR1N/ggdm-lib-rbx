@@ -934,8 +934,14 @@ function GGDM.ResolveAudio(src, cb)
         FS.MakeFolder("GGDM/cache")
         local path = GGDM.AudioCachePath(v)
         if not FS.Exists(path) then
-            local body = HttpGetRaw(v)
-            if not body or #body < 64 or body:sub(1, 1) == "<" then
+            local body
+            for try = 1, 3 do                                  -- a flaky link / big file: three attempts before giving up
+                body = HttpGetRaw(v)
+                if body and #body >= 64 and body:sub(1, 1) ~= "<" then break end
+                body = nil
+                if try < 3 then task.wait(1.5) end
+            end
+            if not body then
                 warn("[GGDM] failed to load audio: " .. v)
                 return cb(nil)
             end
@@ -5166,6 +5172,8 @@ do
             end
         end
         local sheets, curSheet, sheetRows = {}, nil, {}
+        local streamWindow, streamLoad, streamFailed
+        local bufSheet, resumeSnd, wantIdx
         local function Total() return data.n or #data.frames end
         local function IdxAt(t)
             local c = data._cum
@@ -5181,21 +5189,52 @@ do
             local si = (n - 1) // data.per + 1
             local k = (n - 1) % data.per
             local lab = sheets[si]
-            if lab then
-                if curSheet ~= lab then
-                    if curSheet then curSheet.Visible = false end
-                    lab.Visible = true
-                    curSheet = lab
+            if streamWindow then streamWindow(si) end
+            if not lab then
+                -- this sheet is not here yet (long clip / slow link): hold the picture + the clock and wait for it
+                wantIdx = n
+                if bufSheet ~= si then
+                    bufSheet = si
+                    Msg.Text = "Buffering..."; Msg.Visible = true
+                    if v.Playing and snd and sndReady then
+                        local ok, pl = pcall(function() return snd.IsPlaying end)
+                        if ok and pl then resumeSnd = true; pcall(function() snd:Pause() end) end
+                    end
+                    if streamLoad then
+                        streamLoad(si, function(l)
+                            if destroyed or bufSheet ~= si then return end
+                            if not l then Msg.Text = "Sheet " .. si .. " could not be downloaded"; v.Playing = false; return end
+                            bufSheet = nil; Msg.Visible = false
+                            if resumeSnd and snd and v.Playing then pcall(function() snd.TimePosition = v.Time; snd:Play() end) end
+                            resumeSnd = false
+                            local w = wantIdx; wantIdx = nil
+                            if w then v.Idx = 0; GoSheet(w) end
+                        end)
+                    end
                 end
-                -- the sheet is stretched over cols x rows windows and slid so that one cell fills the screen: no pixel maths,
-                -- so it still works when the game shrinks a big image
-                -- the cell is shown 1.5 texels larger on every side than the window, so the neighbouring frames' edge pixels that the filter
-                -- bleeds in at the borders (the thin lines on the top / left of a frame) fall outside and get clipped
-                local mx, my = 1.5 / data.w, 1.5 / data.h
-                local kc, kr = k % data.cols, k // data.cols
-                lab.Size = UDim2.fromScale(data.cols * (1 + 2 * mx), (sheetRows[si] or 1) * (1 + 2 * my))
-                lab.Position = UDim2.fromScale(-(kc * (1 + 2 * mx)) - mx, -(kr * (1 + 2 * my)) - my)
+                return
             end
+            if bufSheet == si then bufSheet = nil; Msg.Visible = false end
+            if curSheet ~= lab then
+                if curSheet then curSheet.Visible = false; curSheet.ImageTransparency = 1 end
+                lab.ImageTransparency = 0; lab.Visible = true
+                curSheet = lab
+                -- a sheet that never turns "loaded" (too big for the device) would leave a black screen: say so
+                task.spawn(function()
+                    local t = 0
+                    while not destroyed and curSheet == lab and lab.Parent and not lab.IsLoaded and t < 8 do t = t + 0.25; task.wait(0.25) end
+                    if not destroyed and curSheet == lab and lab.Parent and not lab.IsLoaded then
+                        Msg.Text = "Image sheet " .. si .. " does not load - it may be too big for this device. Re-convert with a 2048 sheet (or smaller)."
+                        Msg.Visible = true
+                    elseif Msg.Visible and not bufSheet and v.Ready then Msg.Visible = false end
+                end)
+            end
+            -- the cell is shown 1.5 texels larger on every side than the window, so the neighbouring frames' edge pixels that the filter
+            -- bleeds in at the borders (the thin lines on the top / left of a frame) fall outside and get clipped
+            local mx, my = 1.5 / data.w, 1.5 / data.h
+            local kc, kr = k % data.cols, k // data.cols
+            lab.Size = UDim2.fromScale(data.cols * (1 + 2 * mx), (sheetRows[si] or 1) * (1 + 2 * my))
+            lab.Position = UDim2.fromScale(-(kc * (1 + 2 * mx)) - mx, -(kr * (1 + 2 * my)) - my)
             v.Idx = n
         end
         local function GoTo(n)                                   -- show frame n (1-based), replaying from a keyframe when needed
@@ -5270,6 +5309,7 @@ do
             if destroyed then return end
             if not Screen.Parent then return end
             if not (v.Ready and v.Playing and data) then return end
+            if bufSheet then return end                         -- waiting for a sheet: the clock stands still
             local total = Total()
             local dur = data._dur
             if snd and sndReady and snd.IsPlaying then v.Time = snd.TimePosition else v.Time = v.Time + dt * v.Speed end
@@ -5294,6 +5334,13 @@ do
         -- no json needed: give the raw image link(s) and the numbers straight in the call
         local src = cfg.Json or cfg.Url or cfg.Data
         local imgs = cfg.Image or cfg.Images or cfg.Sheet or cfg.Sheets
+        local pat = cfg.ImagePattern or cfg.Pattern
+        if pat and not imgs then          -- ImagePattern = "https://.../clip_{n}.jpg" (or %d) + SheetCount = 73
+            imgs = {}
+            for i = 1, math.max(1, math.floor(tonumber(cfg.SheetCount or cfg.SheetsCount) or 1)) do
+                imgs[i] = (tostring(pat):gsub("{n}", tostring(i)):gsub("%%d", tostring(i)))
+            end
+        end
         if imgs ~= nil then
             if type(imgs) ~= "table" then imgs = {imgs} end
             local n, cols = tonumber(cfg.Frames or cfg.Count), tonumber(cfg.Columns or cfg.Cols)
@@ -5337,35 +5384,76 @@ do
             end)
             end
             if d.mode ~= "sheet" then return Audio() end
-            -- sheet mode: download every sheet first (they stay resident as hidden ImageLabels), then start
+            -- sheet mode.  Up to 4 sheets are downloaded up front; a long video (many sheets) is streamed: the sheet that is on screen,
+            -- the next ones (pre-fetched) and one behind stay in memory, everything else is released, so a 10+ minute clip never fills the memory.
             local base = d.base or cfg.Base or (type(cfg.Json) == "string" and cfg.Json:match("^(https?://.*/)")) or ""
-            local N, got, bad = #d.sheets, 0, false
-            local list = {}
-            Msg.Text = "Loading images 0/" .. N
-            for i, name in ipairs(d.sheets) do
-                local url = tostring(name)
+            local N = #d.sheets
+            local AHEAD = 2
+            local loadingS, failedS, waitS = {}, {}, {}
+            local function UrlOf(i)
+                local url = tostring(d.sheets[i])
                 if not url:match("^https?://") and not url:match("^rbx") and not url:match("^%d+$") then url = base .. url end
-                GGDM.ResolveImage(url, function(img)
-                    if destroyed then return end
-                    if not img then bad = true end
-                    got = got + 1
-                    if img then
-                        local cnt = math.min(d.per, d.n - (i - 1) * d.per)
-                        local lab = Create("ImageLabel", {Name = "Sheet" .. i, BackgroundTransparency = 1, BorderSizePixel = 0, Image = img,
-                            Size = UDim2.fromScale(d.cols, math.max(math.ceil(cnt / d.cols), 1)), ScaleType = Enum.ScaleType.Stretch,
-                            Visible = false, Parent = Screen})
-                        sheets[i] = lab
-                        sheetRows[i] = math.max(math.ceil(cnt / d.cols), 1)
-                        list[#list + 1] = lab
+                return url
+            end
+            local function LoadSheet(i, cb)
+                if i < 1 or i > N then return end
+                if sheets[i] then if cb then task.spawn(cb, sheets[i]) end return end
+                if cb then waitS[i] = waitS[i] or {}; table.insert(waitS[i], cb) end
+                if loadingS[i] then return end
+                loadingS[i] = true; failedS[i] = nil
+                local tries = 0
+                local function Try()
+                    tries = tries + 1
+                    GGDM.ResolveImage(UrlOf(i), function(img)
+                        if destroyed then return end
+                        if not img and tries < 3 then task.delay(1.5, Try) return end
+                        loadingS[i] = nil
+                        if img then
+                            local cnt = math.min(d.per, d.n - (i - 1) * d.per)
+                            local rows = math.max(math.ceil(cnt / d.cols), 1)
+                            sheets[i] = Create("ImageLabel", {Name = "Sheet" .. i, BackgroundTransparency = 1, BorderSizePixel = 0, Image = img,
+                                Size = UDim2.fromScale(d.cols, rows), ScaleType = Enum.ScaleType.Stretch, ImageTransparency = 1,
+                                Visible = false, Active = false, ZIndex = 1, Parent = Screen})
+                            sheetRows[i] = rows
+                        else
+                            failedS[i] = true
+                        end
+                        local w = waitS[i]; waitS[i] = nil
+                        if w then for _, f in ipairs(w) do task.spawn(f, sheets[i]) end end
+                    end)
+                end
+                Try()
+            end
+            -- keep [cur-1 .. cur+AHEAD] resident (only when the clip has many sheets)
+            local function Window(cur)
+                if N <= 4 then return end
+                for i = cur + 1, math.min(cur + AHEAD, N) do LoadSheet(i) end
+                for i, lab in pairs(sheets) do
+                    if (i < cur - 1 or i > cur + AHEAD + 1) and lab ~= curSheet then
+                        sheets[i] = nil; pcall(function() lab:Destroy() end)
                     end
-                    Msg.Text = "Loading images " .. got .. "/" .. N
-                    if got == N then
+                end
+            end
+            streamWindow = Window
+            streamLoad = LoadSheet
+            streamFailed = function(i) return failedS[i] end
+            local need = (N <= 4) and N or math.min(2, N)
+            local got, bad = 0, false
+            Msg.Text = "Loading images 0/" .. need
+            for i = 1, need do
+                LoadSheet(i, function(lab)
+                    if not lab then bad = true end
+                    got = got + 1
+                    Msg.Text = "Loading images " .. got .. "/" .. need
+                    if got == need then
                         if bad then
-                            Msg.Text = "Video failed to load"
-                            warn("[GGDM] video: some image sheets could not be downloaded")
+                            Msg.Text = "Video failed to load (image link?)"
+                            warn("[GGDM] video: some image sheets could not be downloaded: " .. UrlOf(1))
                             if cfg.OnError then task.spawn(pcall, cfg.OnError, "sheets") end
                             return
                         end
+                        local list = {}
+                        for _, lab2 in pairs(sheets) do list[#list + 1] = lab2 end
                         pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end)
                         if not destroyed then Audio() end
                     end
@@ -5900,8 +5988,8 @@ do
             if focusT < 0.15 then return end
             focusT = 0
             local on = false
-            if GGDM.VideoFocus ~= false and vid.Playing and vid.HasSound and vid:HasSound() and vid.Volume > 0.02 then
-                on = OnScreen() >= (GGDM.VideoFocusArea or 0.3)
+            if GGDM.VideoFocus ~= false and (vid.Playing or api.Fullscreen) and vid.HasSound and vid:HasSound() and vid.Volume > 0.02 then
+                on = api.Fullscreen or OnScreen() >= (GGDM.VideoFocusArea or 0.3)       -- fullscreen: the music always fades out completely
             end
             GGDM._SetVideoFocus(api, on)
         end)
@@ -5925,6 +6013,7 @@ do
                 self.Fullscreen = false
             end
             Poke()
+            focusT = 1                                  -- re-check the music fade right now
         end
         function api:Play() vid:Play() end
         function api:Pause() vid:Pause() end
