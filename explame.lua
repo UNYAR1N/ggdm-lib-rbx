@@ -321,8 +321,8 @@ WT:Slider({Title = "Liquid slider", Desc = "glass thumb while you hold it", Type
 -- WT:AddVideo({Title = "Clip", Json = "https://raw.githubusercontent.com/you/repo/main/clip.json", Sound = "https://raw.githubusercontent.com/you/repo/main/clip.wav", Height = 220})
 -- tab:AddVideo draws the clip inside a GGDM window; GGDM.Video.New draws it in any Frame
 WT:AddParagraph({
-    Title = "beta frame",
-    Content = "Video Frame lib is in beta test please wait util 100% working to use",
+    Title = "How To Use / Tools",
+    Content = "Go To https://ggdmcv.vercel.app/",
 })
 -- inside a GGDM window (tab = Window:Tab{...}); GGDM.Gif.New takes the same fields for any Frame
 -- inside a GGDM window (tab = Window:Tab{...}); GGDM.Video.New takes the same fields for any Frame
