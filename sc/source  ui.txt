@@ -8163,7 +8163,8 @@ local function Decorate(container, api, Outer, cfg, kind)
             end
         end)
     end
-    if cfg.Image then api:SetImage(cfg.Image, cfg.ImageSize) end
+    -- (for a video / gif `Image` is the sprite sheet, not an icon: drawing it as the element's little icon was the tiny sheet at the top-left)
+    if cfg.Image and kind ~= "AddVideo" and kind ~= "AddGif" then api:SetImage(cfg.Image, cfg.ImageSize) end
 
     -- thumbnail on top of paragraphs
     if kind == "AddParagraph" and cfg.Thumbnail then
