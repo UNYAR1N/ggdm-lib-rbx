@@ -5511,32 +5511,33 @@ do
             local playIc = PolyTri(PlayB, 12, 15, W1, false, 104); playIc.Position = UDim2.fromOffset(11, 7)
             local pauseIc = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(32, 30), Visible = false, ZIndex = 104, Parent = PlayB})
             Bar(pauseIc, 10, 7, 4, 16, W1, 104); Bar(pauseIc, 18, 7, 4, 16, W1, 104)
-            -- volume
+            -- volume: a button on the bar; pressing it opens a box with [mute button] [slider] [%]
             local VolB = Btn(34, 38)
-            local spk = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(30, 30), ZIndex = 104, Parent = VolB})
-            Bar(spk, 6, 11, 5, 8, W1, 104)
-            local cone = PolyTri(spk, 8, 16, W1, true, 104); cone.Position = UDim2.fromOffset(10, 7)
-            local w1b, w2b = Bar(spk, 21, 12, 2, 6, W1, 104), Bar(spk, 25, 9, 2, 12, W1, 104)
-            local slash = Bar(spk, 22, 6, 2, 18, RED, 106, 45); slash.Visible = false
-            local VolS = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(74, 0), Size = UDim2.fromOffset(0, 30),
-                ClipsDescendants = true, ZIndex = 103, Parent = Row})
-            local VRail = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 0), Size = UDim2.new(1, -8, 0, 3), BackgroundColor3 = W1,
-                BackgroundTransparency = 0.6, BorderSizePixel = 0, ZIndex = 104, Parent = VolS}, {Round()})
-            local VFill = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = W1, BorderSizePixel = 0, ZIndex = 105, Parent = VRail}, {Round()})
-            local VKnob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = W1,
-                BorderSizePixel = 0, ZIndex = 106, Parent = VRail}, {Round()})
-            local volOpen = false
-            local lastVol = 0
             local TimeL
-            local function VolOpen(o)
-                if o == volOpen then return end
-                volOpen = o
-                lastVol = os.clock()
-                Tween(VolS, 0.2, {Size = UDim2.fromOffset(o and 76 or 0, 30)}, QUINT)
-                TimeL.Visible = not o          -- the time label gives way while the volume slider is open (never drawn over each other)
-                if api._layout then api._layout() end
+            local function Speaker(parent)           -- animated speaker: the waves fade / slide in and out, the red slash pops in when muted
+                local z = parent.ZIndex + 1
+                local ic = Create("Frame", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.fromOffset(30, 30), ZIndex = z, Parent = parent})
+                Bar(ic, 6, 11, 5, 8, W1, z)
+                local cone = PolyTri(ic, 8, 16, W1, true, z); cone.Position = UDim2.fromOffset(10, 7)
+                local w1b, w2b = Bar(ic, 21, 12, 2, 6, W1, z), Bar(ic, 25, 9, 2, 12, W1, z)
+                local slash = Bar(ic, 22, 6, 2, 18, RED, z + 1, 45); slash.BackgroundTransparency = 1
+                local st = {}
+                local function Part(f, key, on, x0, instant)
+                    if st[key] == on then return end
+                    st[key] = on
+                    local pos = UDim2.fromOffset(on and x0 or x0 - 4, f.Position.Y.Offset)
+                    if instant then f.BackgroundTransparency = on and 0 or 1; f.Position = UDim2.fromOffset(x0, f.Position.Y.Offset); return end
+                    if on then f.Position = pos end
+                    Tween(f, 0.2, {BackgroundTransparency = on and 0 or 1, Position = UDim2.fromOffset(on and x0 or x0 + 3, f.Position.Y.Offset)}, QUINT)
+                end
+                return function(vv, instant)
+                    Part(w1b, "w1", vv > 0.05, 21, instant); Part(w2b, "w2", vv > 0.5, 25, instant); Part(slash, "sl", vv <= 0.05, 22, instant)
+                end
             end
-            TimeL = Label({Text = "0:00 / 0:00", Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, Position = UDim2.fromOffset(80, 0), Size = UDim2.fromOffset(100, 30),
+            local VolIc = Speaker(VolB)
+            local SpkMain = VolIc
+            TimeL = Label({Text = "0:00 / 0:00", Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, Position = UDim2.fromOffset(76, 0), Size = UDim2.fromOffset(100, 30),
                 TextXAlignment = LEFT, ZIndex = 103, Parent = Row})
             -- right side: fullscreen, loop, speed
             local FsB = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
@@ -5557,14 +5558,88 @@ do
             local LpB, LpL = Pill(86, 44, "loop")
             local FtB, FtL = Pill(136, 42, "fit")
             local LpOn = Create("Frame", {BackgroundColor3 = ACC, BackgroundTransparency = 0.2, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 103, Parent = LpB}, {Corner(11)})
+            -- pop-up boxes (volume / speed) sit above the bar, inside the stage so the bar's clipping never cuts them
+            local pops = {}
+            local function MakePop(w, h, btn)
+                local P = Create("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(w, h), BackgroundColor3 = Color3.fromRGB(22, 22, 30),
+                    BackgroundTransparency = 0.04, BorderSizePixel = 0, GroupTransparency = 1, Visible = false, Active = true, ZIndex = 130, Parent = Stage}, {Corner(10)})
+                P:SetAttribute("GGDM_NoTheme", true)
+                local pop = {P = P, sc = Create("UIScale", {Scale = 0.85, Parent = P}), open = false, btn = btn}
+                pops[#pops + 1] = pop
+                return pop
+            end
+            local function SetPop(pop, on)
+                if pop.open == on then return end
+                pop.open = on
+                if on then
+                    local sw = Stage.AbsoluteSize.X
+                    local cx = pop.btn.AbsolutePosition.X + pop.btn.AbsoluteSize.X / 2 - Stage.AbsolutePosition.X
+                    local half = pop.P.Size.X.Offset / 2
+                    if sw > half * 2 + 12 then cx = math.clamp(cx, half + 6, sw - half - 6) end
+                    pop.P.Position = UDim2.fromOffset(cx, pop.btn.AbsolutePosition.Y - Stage.AbsolutePosition.Y - 6)
+                    pop.P.Visible = true
+                    Tween(pop.P, 0.18, {GroupTransparency = 0}, QUINT)
+                    Tween(pop.sc, 0.3, {Scale = 1}, BACK)
+                    if pop.onOpen then pop.onOpen() end
+                else
+                    Tween(pop.P, 0.14, {GroupTransparency = 1}, QUINT)
+                    Tween(pop.sc, 0.14, {Scale = 0.88}, QUINT)
+                    task.delay(0.16, function() if not pop.open then pop.P.Visible = false end end)
+                end
+            end
+            local function ClosePops(except) for _, pp in ipairs(pops) do if pp ~= except then SetPop(pp, false) end end end
+            local function AnyPop() for _, pp in ipairs(pops) do if pp.open then return true end end return false end
+            api._closePops = function() ClosePops() end
+
+            -- volume box
+            local VolPop = MakePop(222, 50, VolB)
+            local MuteB = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = W1, BackgroundTransparency = 0.9, Position = UDim2.fromOffset(7, 7),
+                Size = UDim2.fromOffset(36, 36), ZIndex = 131, Parent = VolPop.P}, {Corner(18)})
+            local SpkBox = Speaker(MuteB)
+            local VolS = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(50, 0),
+                Size = UDim2.new(1, -50 - 52, 1, 0), ZIndex = 131, Parent = VolPop.P})
+            local VRail = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 6, 0.5, 0), Size = UDim2.new(1, -12, 0, 4), BackgroundColor3 = W1,
+                BackgroundTransparency = 0.75, BorderSizePixel = 0, ZIndex = 132, Parent = VolS}, {Round()})
+            local VFill = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = ACC, BorderSizePixel = 0, ZIndex = 133, Parent = VRail}, {Round()})
+            local VKnob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = W1,
+                BorderSizePixel = 0, ZIndex = 134, Parent = VRail}, {Round()})
+            local VolPct = Label({Text = "80%", Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
+                Size = UDim2.fromOffset(40, 24), TextXAlignment = RIGHT, ZIndex = 131, Parent = VolPop.P})
+
+            -- speed box
+            local SpPop = MakePop(104, 12 + #SPEEDS * 30, SpB)
+            local spRows = {}
+            for i, sp in ipairs(SPEEDS) do
+                local rowB = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = W1, BackgroundTransparency = 1, Position = UDim2.fromOffset(6, 6 + (i - 1) * 30),
+                    Size = UDim2.new(1, -12, 0, 28), ZIndex = 131, Parent = SpPop.P}, {Corner(7)})
+                local dot = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 9, 0.5, 0), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = ACC,
+                    BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 132, Parent = rowB}, {Round()})
+                local lbl = Label({Text = (sp == 1) and "Normal" or (tostring(sp) .. "x"), Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, Position = UDim2.fromOffset(24, 0),
+                    Size = UDim2.new(1, -28, 1, 0), TextXAlignment = LEFT, ZIndex = 132, Parent = rowB})
+                rowB.MouseEnter:Connect(function() Tween(rowB, 0.1, {BackgroundTransparency = 0.88}) end)
+                rowB.MouseLeave:Connect(function() Tween(rowB, 0.15, {BackgroundTransparency = 1}) end)
+                spRows[i] = {b = rowB, dot = dot, lbl = lbl, sp = sp}
+            end
+            SpPop.onOpen = function()
+                for i, r in ipairs(spRows) do
+                    r.lbl.TextTransparency = 1
+                    task.delay((i - 1) * 0.025, function() if SpPop.open then Tween(r.lbl, 0.18, {TextTransparency = 0}) end end)
+                end
+            end
+            local function SpeedLook()
+                local cur = vid.Speed or 1
+                SpL.Text = (cur == 1) and "1x" or (tostring(cur) .. "x")
+                for _, r in ipairs(spRows) do Tween(r.dot, 0.15, {BackgroundTransparency = math.abs(r.sp - cur) < 0.01 and 0 or 1}) end
+            end
+
             local function Layout2()            -- narrow cards: drop the small buttons instead of drawing them over the time label
                 local w = Row.AbsoluteSize.X
                 if w <= 0 then return end
-                local free = w - 36 - (80 + 98)
+                local free = w - 36 - (76 + 98)
                 SpB.Visible = free >= 46
                 LpB.Visible = free >= 46 + 50
                 FtB.Visible = free >= 46 + 100
-                TimeL.Visible = w >= 150 and not volOpen
+                TimeL.Visible = w >= 150
             end
             api._layout = Layout2
             conns[#conns + 1] = Row:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout2)
@@ -5573,11 +5648,15 @@ do
             local function Mark()
                 playIc.Visible = not vid.Playing; pauseIc.Visible = vid.Playing
             end
-            local function SetVolIcon()
+            local function SetVolIcon(instant)
                 local vv = vid.Volume
-                w1b.Visible = vv > 0.05; w2b.Visible = vv > 0.5; slash.Visible = vv <= 0.05
-                VFill.Size = UDim2.fromScale(vv, 1)
-                VKnob.Position = UDim2.fromScale(vv, 0.5)
+                SpkMain(vv, instant); SpkBox(vv, instant)
+                if volDrag or instant then
+                    VFill.Size = UDim2.fromScale(vv, 1); VKnob.Position = UDim2.fromScale(vv, 0.5)
+                else
+                    Tween(VFill, 0.12, {Size = UDim2.fromScale(vv, 1)}); Tween(VKnob, 0.12, {Position = UDim2.fromScale(vv, 0.5)})
+                end
+                VolPct.Text = math.floor(vv * 100 + 0.5) .. "%"
             end
             local function DoToggle() vid:Toggle(); Mark(); Flash(vid.Playing); Poke() end
             local lastClick, downShown, downTouch = 0, true, false
@@ -5586,6 +5665,7 @@ do
             end)
             Click.MouseButton1Click:Connect(function()
                 Poke()
+                if AnyPop() then ClosePops(); return end                       -- a click outside the box only closes it
                 if ctlOn and downTouch and not downShown then return end      -- first tap on a phone only brings the bar back
                 local now = os.clock()
                 if now - lastClick < 0.32 then          -- double click: undo the toggle of the first click, go fullscreen
@@ -5599,37 +5679,34 @@ do
             end)
             PlayB.MouseButton1Click:Connect(function() Sfx("Click"); DoToggle() end)
             local preMute = 0.8
-            local volTouch = false
-            VolB.InputBegan:Connect(function(input) if input.UserInputType == MB1 or input.UserInputType == TOUCH then volTouch = input.UserInputType == TOUCH end end)
-            VolB.MouseButton1Click:Connect(function()
-                Poke(); lastVol = os.clock()
-                if volTouch and not volOpen then VolOpen(true); return end      -- phone: first tap opens the slider, second tap mutes
+            VolB.MouseButton1Click:Connect(function() Poke(); Sfx("Click"); ClosePops(VolPop); SetPop(VolPop, not VolPop.open) end)
+            MuteB.MouseButton1Click:Connect(function()
+                Poke(); Sfx("Click")
                 if vid.Volume > 0.05 then preMute = vid.Volume; vid:SetVolume(0) else vid:SetVolume(preMute > 0.05 and preMute or 0.8) end
                 SetVolIcon()
             end)
-            VolB.MouseEnter:Connect(function() VolOpen(true) end)
-            VolS.InputBegan:Connect(function() lastVol = os.clock() end)
-            Row.MouseLeave:Connect(function() if not volDrag then VolOpen(false) end end)
             local function VolFromX(x)
                 local w = VRail.AbsoluteSize.X
                 if w <= 0 then return end
                 vid:SetVolume(math.clamp((x - VRail.AbsolutePosition.X) / w, 0, 1)); SetVolIcon()
             end
             VolS.InputBegan:Connect(function(input)
-                if input.UserInputType == MB1 or input.UserInputType == TOUCH then volDrag = true; LockScroll(true); VolFromX(input.Position.X) end
+                if input.UserInputType == MB1 or input.UserInputType == TOUCH then volDrag = true; LockScroll(true); Poke(); VolFromX(input.Position.X) end
             end)
-            SpB.MouseButton1Click:Connect(function()
-                Poke()
-                local cur = 3
-                for i, sp in ipairs(SPEEDS) do if math.abs(sp - (vid.Speed or 1)) < 0.01 then cur = i end end
-                local nxt = SPEEDS[cur % #SPEEDS + 1]
-                vid:SetSpeed(nxt); SpL.Text = (nxt == math.floor(nxt) and tostring(nxt) or tostring(nxt)) .. "x"
-            end)
+            SpB.MouseButton1Click:Connect(function() Poke(); Sfx("Click"); ClosePops(SpPop); SetPop(SpPop, not SpPop.open) end)
+            for _, r in ipairs(spRows) do
+                r.b.MouseButton1Click:Connect(function()
+                    Poke(); Sfx("Click")
+                    vid:SetSpeed(r.sp); SpeedLook()
+                    task.delay(0.12, function() SetPop(SpPop, false) end)
+                end)
+            end
             local function LoopLook() LpOn.BackgroundTransparency = vid.Loop and 0.2 or 1 end
             LpB.MouseButton1Click:Connect(function() Poke(); vid:SetLoop(not vid.Loop); LoopLook() end)
             local function FitLook() FtL.Text = vid.Fit and "fit" or "fill" end
             FtB.MouseButton1Click:Connect(function() Poke(); vid:SetFit(not vid.Fit); FitLook() end)
             api._fitLook = FitLook
+            api._speedLook = SpeedLook
             FsB.MouseButton1Click:Connect(function() Poke(); api:SetFullscreen(not api.Fullscreen) end)
 
             -- progress: hover grows the bar, drag scrubs (picture follows live, sound re-syncs on release)
@@ -5678,7 +5755,7 @@ do
                     if wasPlaying then vid:Play() end
                     Mark()
                 end
-                if volDrag then volDrag = false; lastVol = os.clock() end
+                if volDrag then volDrag = false end
                 LockScroll(false)
             end)
             conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input, gp)
@@ -5698,14 +5775,13 @@ do
                     Fill.Size = UDim2.fromScale(f, 1); Knob.Position = UDim2.fromScale(f, 0.5)
                 end
                 TimeL.Text = Fmt(vid.Time) .. " / " .. Fmt(d)
-                if volOpen and not volDrag and os.clock() - lastVol > 3 then VolOpen(false) end
                 local want = ctlOn and ((not vid.Playing) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6))
                 if want ~= shown then
                     shown = want
                     if want then Ctl.Visible = true end
                     Tween(Ctl, want and 0.15 or 0.35, {GroupTransparency = want and 0 or 1})
                     if not want then
-                        hoverCtl = false
+                        hoverCtl = false; ClosePops()
                         task.delay(0.36, function() if not shown then Ctl.Visible = false end end)   -- invisible bar must not eat clicks
                     end
                 end
@@ -5715,7 +5791,7 @@ do
                     Big.GroupTransparency = 0.05; BigScale.Scale = 1
                 end
             end)
-            SetVolIcon(); LoopLook(); Mark(); Layout2(); FitLook()
+            SetVolIcon(true); SpeedLook(); LoopLook(); Mark(); Layout2(); FitLook()
             -- fixed colours: white icons / black shade are never remapped by the theme pass (accent parts still follow it)
             local black = Color3.new(0, 0, 0)
             for _, d in ipairs(Stage:GetDescendants()) do
@@ -5802,9 +5878,9 @@ do
         function api:Seek(t) vid:Seek(t) end
         function api:SetVolume(x) vid:SetVolume(x) end
         function api:SetLoop(b) vid:SetLoop(b) end
-        function api:SetSpeed(x) vid:SetSpeed(x) end
+        function api:SetSpeed(x) vid:SetSpeed(x); if api._speedLook then api._speedLook() end end
         function api:SetFit(b) vid:SetFit(b); if api._fitLook then api._fitLook() end end
-        function api:SetControls(b) ctlOn = b and true or false; if api._ctl then api._ctl.Visible = ctlOn and shown end end
+        function api:SetControls(b) ctlOn = b and true or false; if api._ctl then api._ctl.Visible = ctlOn and shown end; if not ctlOn and api._closePops then api._closePops() end end
         function api:IsPlaying() return vid:IsPlaying() end
         function api:GetTime() return vid:GetTime() end
         function api:GetDuration() return vid:GetDuration() end
