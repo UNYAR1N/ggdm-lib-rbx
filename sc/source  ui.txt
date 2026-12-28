@@ -5417,6 +5417,16 @@ do
         local fullFrame
         local lastAct = os.clock()
         local hoverCtl, dragging, volDrag = false, false, false
+        local shown = true
+        local scrollLock, scrollWas
+        local function LockScroll(on)      -- a finger dragging the bar / volume must not scroll the page behind it
+            if on then
+                local sf = Card:FindFirstAncestorOfClass("ScrollingFrame")
+                if sf and not scrollLock then scrollLock = sf; scrollWas = sf.ScrollingEnabled; sf.ScrollingEnabled = false end
+            elseif scrollLock then
+                scrollLock.ScrollingEnabled = scrollWas ~= false; scrollLock = nil
+            end
+        end
         local function Poke() lastAct = os.clock() end
 
         local Click = Create("TextButton", {Name = "Click", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
@@ -5443,17 +5453,24 @@ do
             local Shade = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 100, Parent = Ctl})
             Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.25)}), Parent = Shade})
             local RED = Color3.fromRGB(255, 48, 64)
+            local ACC = Theme.Accent                  -- progress / knob / loop follow the GGDM theme
             -- progress ---------------------------------------------------
             local Hit = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8),
                 Size = UDim2.new(1, -20, 0, 18), ZIndex = 102, Parent = Ctl})
             local Rail = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = W1,
                 BackgroundTransparency = 0.7, BorderSizePixel = 0, ZIndex = 103, Parent = Hit}, {Round()})
-            local Fill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = RED, BorderSizePixel = 0, ZIndex = 104, Parent = Rail}, {Round()})
-            local Knob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(0, 0), BackgroundColor3 = RED,
+            local Fill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = ACC, BorderSizePixel = 0, ZIndex = 104, Parent = Rail}, {Round()})
+            local Knob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(0, 0), BackgroundColor3 = ACC,
                 BorderSizePixel = 0, ZIndex = 105, Parent = Rail}, {Round()})
-            local Tip = Create("Frame", {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0, 0, 0, -8), Size = UDim2.fromOffset(46, 20), BackgroundColor3 = Color3.new(0, 0, 0),
-                BackgroundTransparency = 0.25, BorderSizePixel = 0, Visible = false, ZIndex = 110, Parent = Hit}, {Corner(4)})
+            local Tip = Create("Frame", {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(46, 20), BackgroundColor3 = Color3.new(0, 0, 0),
+                BackgroundTransparency = 0.25, BorderSizePixel = 0, Visible = false, ZIndex = 110, Parent = Stage}, {Corner(4)})
             local TipL = Label({Text = "0:00", Font = Fonts.Mono, TextSize = 11, TextColor3 = W1, Size = UDim2.fromScale(1, 1), TextXAlignment = CENTER, ZIndex = 111, Parent = Tip})
+            local function PlaceTip(f)
+                local sw = Stage.AbsoluteSize.X
+                local x = Rail.AbsolutePosition.X - Stage.AbsolutePosition.X + f * Rail.AbsoluteSize.X
+                if sw > 60 then x = math.clamp(x, 25, sw - 25) end
+                Tip.Position = UDim2.fromOffset(x, Hit.AbsolutePosition.Y - Stage.AbsolutePosition.Y - 2)
+            end
             -- buttons row --------------------------------------------------
             local Row = Create("Frame", {Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 30), BackgroundTransparency = 1, ZIndex = 102, Parent = Ctl})
             local function Btn(x, w)
@@ -5478,12 +5495,15 @@ do
             local VKnob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = W1,
                 BorderSizePixel = 0, ZIndex = 106, Parent = VRail}, {Round()})
             local volOpen = false
+            local TimeL
             local function VolOpen(o)
                 if o == volOpen then return end
                 volOpen = o
                 Tween(VolS, 0.2, {Size = UDim2.fromOffset(o and 64 or 0, 30)}, QUINT)
+                Tween(TimeL, 0.2, {Position = UDim2.fromOffset(72 + (o and 66 or 0), 0)}, QUINT)
+                task.delay(0.22, function() if api._layout then api._layout() end end)
             end
-            local TimeL = Label({Text = "0:00 / 0:00", Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, Position = UDim2.fromOffset(72, 0), Size = UDim2.fromOffset(100, 30),
+            TimeL = Label({Text = "0:00 / 0:00", Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, Position = UDim2.fromOffset(72, 0), Size = UDim2.fromOffset(100, 30),
                 TextXAlignment = LEFT, ZIndex = 103, Parent = Row})
             -- right side: fullscreen, loop, speed
             local FsB = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
@@ -5503,6 +5523,18 @@ do
             local SpB, SpL = Pill(38, 42, "1x")
             local LpB, LpL = Pill(86, 44, "loop")
             local FtB, FtL = Pill(136, 42, "fit")
+            local LpOn = Create("Frame", {BackgroundColor3 = ACC, BackgroundTransparency = 0.2, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 103, Parent = LpB}, {Corner(11)})
+            local function Layout2()            -- narrow cards: drop the small buttons instead of drawing them over the time label
+                local w = Row.AbsoluteSize.X
+                if w <= 0 then return end
+                local free = w - 36 - (72 + (volOpen and 66 or 0) + 98)
+                SpB.Visible = free >= 46
+                LpB.Visible = free >= 46 + 50
+                FtB.Visible = free >= 46 + 100
+                TimeL.Visible = w >= 150
+            end
+            api._layout = Layout2
+            conns[#conns + 1] = Row:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout2)
 
             -- behaviour ----------------------------------------------------------
             local function Mark()
@@ -5515,15 +5547,22 @@ do
                 VKnob.Position = UDim2.fromScale(vv, 0.5)
             end
             local function DoToggle() vid:Toggle(); Mark(); Flash(vid.Playing); Poke() end
-            local lastClick = 0
+            local lastClick, downShown, downTouch = 0, true, false
+            Click.InputBegan:Connect(function(input)
+                if input.UserInputType == MB1 or input.UserInputType == TOUCH then downShown = shown; downTouch = input.UserInputType == TOUCH end
+            end)
             Click.MouseButton1Click:Connect(function()
                 Poke()
+                if ctlOn and downTouch and not downShown then return end      -- first tap on a phone only brings the bar back
                 local now = os.clock()
-                if now - lastClick < 0.32 then lastClick = 0; api:SetFullscreen(not api.Fullscreen); return end
+                if now - lastClick < 0.32 then          -- double click: undo the toggle of the first click, go fullscreen
+                    lastClick = 0
+                    vid:Toggle(); Mark()
+                    api:SetFullscreen(not api.Fullscreen)
+                    return
+                end
                 lastClick = now
-                task.delay(0.33, function()
-                    if lastClick == now then lastClick = 0; DoToggle() end
-                end)
+                DoToggle()
             end)
             PlayB.MouseButton1Click:Connect(function() Sfx("Click"); DoToggle() end)
             local preMute = 0.8
@@ -5540,7 +5579,7 @@ do
                 vid:SetVolume(math.clamp((x - VRail.AbsolutePosition.X) / w, 0, 1)); SetVolIcon()
             end
             VolS.InputBegan:Connect(function(input)
-                if input.UserInputType == MB1 or input.UserInputType == TOUCH then volDrag = true; VolFromX(input.Position.X) end
+                if input.UserInputType == MB1 or input.UserInputType == TOUCH then volDrag = true; LockScroll(true); VolFromX(input.Position.X) end
             end)
             SpB.MouseButton1Click:Connect(function()
                 Poke()
@@ -5549,7 +5588,7 @@ do
                 local nxt = SPEEDS[cur % #SPEEDS + 1]
                 vid:SetSpeed(nxt); SpL.Text = (nxt == math.floor(nxt) and tostring(nxt) or tostring(nxt)) .. "x"
             end)
-            local function LoopLook() LpB.BackgroundTransparency = vid.Loop and 0.55 or 0.88; LpB.BackgroundColor3 = vid.Loop and RED or W1 end
+            local function LoopLook() LpOn.BackgroundTransparency = vid.Loop and 0.2 or 1 end
             LpB.MouseButton1Click:Connect(function() Poke(); vid:SetLoop(not vid.Loop); LoopLook() end)
             local function FitLook() FtL.Text = vid.Fit and "fit" or "fill" end
             FtB.MouseButton1Click:Connect(function() Poke(); vid:SetFit(not vid.Fit); FitLook() end)
@@ -5572,7 +5611,7 @@ do
                 local f = Frac(x)
                 local d = vid:GetDuration()
                 Fill.Size = UDim2.fromScale(f, 1); Knob.Position = UDim2.fromScale(f, 0.5)
-                TipL.Text = Fmt(f * d); Tip.Position = UDim2.new(math.clamp(f, 0.06, 0.94), 0, 0, -8)
+                TipL.Text = Fmt(f * d); PlaceTip(f)
                 vid:Seek(f * d, not final)
             end
             Hit.MouseEnter:Connect(function() hoverBar = true; Grow(true) end)
@@ -5580,12 +5619,12 @@ do
             Hit.InputChanged:Connect(function(input)
                 if input.UserInputType == MMOVE and not dragging then
                     local f = Frac(input.Position.X)
-                    Tip.Visible = true; TipL.Text = Fmt(f * vid:GetDuration()); Tip.Position = UDim2.new(math.clamp(f, 0.06, 0.94), 0, 0, -8)
+                    Tip.Visible = true; TipL.Text = Fmt(f * vid:GetDuration()); PlaceTip(f)
                 end
             end)
             Hit.InputBegan:Connect(function(input)
                 if input.UserInputType == MB1 or input.UserInputType == TOUCH then
-                    dragging = true; wasPlaying = vid.Playing
+                    dragging = true; wasPlaying = vid.Playing; LockScroll(true)
                     if wasPlaying then vid:Pause() end
                     Grow(true); Tip.Visible = true; Scrub(input.Position.X, false)
                 end
@@ -5603,6 +5642,7 @@ do
                     Mark()
                 end
                 if volDrag then volDrag = false end
+                LockScroll(false)
             end)
             conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input, gp)
                 if input.KeyCode == Enum.KeyCode.Escape and api.Fullscreen then api:SetFullscreen(false) end
@@ -5612,7 +5652,6 @@ do
             Ctl.MouseEnter:Connect(function() hoverCtl = true end)
             Ctl.MouseLeave:Connect(function() hoverCtl = false end)
 
-            local shown = true
             conns[#conns + 1] = RunService.RenderStepped:Connect(function()
                 if not Card.Parent and not api.Fullscreen then return end
                 local d = vid:GetDuration()
@@ -5625,8 +5664,12 @@ do
                 local want = ctlOn and ((not vid.Playing) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6))
                 if want ~= shown then
                     shown = want
+                    if want then Ctl.Visible = true end
                     Tween(Ctl, want and 0.15 or 0.35, {GroupTransparency = want and 0 or 1})
-                    Ctl.Active = false
+                    if not want then
+                        hoverCtl = false
+                        task.delay(0.36, function() if not shown then Ctl.Visible = false end end)   -- invisible bar must not eat clicks
+                    end
                 end
                 if not vid.Playing and Big.GroupTransparency >= 0.99 and vid.Ready and d > 0 and vid.Idx and vid.Idx <= 1 and vid.Time <= 0.01 then
                     -- first frame, never played: leave the big play mark visible like YouTube
@@ -5634,7 +5677,17 @@ do
                     Big.GroupTransparency = 0.05; BigScale.Scale = 1
                 end
             end)
-            SetVolIcon(); LoopLook(); Mark()
+            SetVolIcon(); LoopLook(); Mark(); Layout2()
+            -- fixed colours: white icons / black shade are never remapped by the theme pass (accent parts still follow it)
+            local black = Color3.new(0, 0, 0)
+            for _, d in ipairs(Stage:GetDescendants()) do
+                if d:IsA("GuiObject") then
+                    local bc = d.BackgroundColor3
+                    local tx = (d:IsA("TextLabel") or d:IsA("TextButton")) and d.TextColor3 or nil
+                    if bc == W1 or bc == black or tx == W1 then d:SetAttribute("GGDM_NoTheme", true) end
+                end
+            end
+            Stage:SetAttribute("GGDM_NoTheme", true)
             api.Video = vid
         end
         api.Video = vid
@@ -5668,7 +5721,7 @@ do
         function api:SetLoop(b) vid:SetLoop(b) end
         function api:SetSpeed(x) vid:SetSpeed(x) end
         function api:SetFit(b) vid:SetFit(b); if api._fitLook then api._fitLook() end end
-        function api:SetControls(b) ctlOn = b and true or false; if api._ctl then api._ctl.Visible = ctlOn end end
+        function api:SetControls(b) ctlOn = b and true or false; if api._ctl then api._ctl.Visible = ctlOn and shown end end
         function api:IsPlaying() return vid:IsPlaying() end
         function api:GetTime() return vid:GetTime() end
         function api:GetDuration() return vid:GetDuration() end
