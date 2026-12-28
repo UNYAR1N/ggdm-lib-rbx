@@ -387,6 +387,21 @@ end
 -- UI sounds sit on top of the music: SfxGain scales every UI sound and the music dips to DuckAmount while a (non-trivial) UI sound plays.
 -- GGDM.SfxGain = 1.6 (louder / quieter UI sounds)   GGDM.DuckAmount = 0.55 (1 = never dip the music)
 GGDM.SfxGain, GGDM.DuckAmount = 1.6, 0.55
+-- Video focus: while a video that has a soundtrack, is playing and has >= GGDM.VideoFocusArea (0.3) of its picture on screen, the music
+-- fades out and UI sounds are held back.  GGDM.VideoFocus = false turns it off.   GGDM._SfxDuringVideo = true keeps UI sounds.
+GGDM.VideoFocus, GGDM.VideoFocusArea = true, 0.3
+local VidFocus, VidFocusN = {}, 0
+function GGDM._SetVideoFocus(key, on)
+    on = on and true or false
+    if (VidFocus[key] or false) == on then return end
+    VidFocus[key] = on or nil
+    local n = 0
+    for _ in pairs(VidFocus) do n = n + 1 end
+    local was = VidFocusN > 0
+    VidFocusN = n
+    GGDM._VidFocusN = n
+    if (n > 0) ~= was and GGDM._MusicVidMute then pcall(GGDM._MusicVidMute, n > 0) end
+end
 GGDM._QuietSfx = {Hover = true, Tick = true, Type = true, Scroll = true, Focus = true}
 local lastPlayed = {}
 function GGDM:Play(name, speedMul, volMul)
@@ -394,6 +409,7 @@ function GGDM:Play(name, speedMul, volMul)
     if name == "Hover" and IsMobile then return end
     local d = GGDM.Sounds[name]
     if not d or not d.Id or d.Id == "" then return end
+    if (GGDM._VidFocusN or 0) > 0 and not GGDM._SfxDuringVideo then return end      -- a video with sound is on screen: no UI sounds over it
     local now = os.clock()
     if now - (lastPlayed[name] or 0) < (d.Gap or 0.02) then return end
     lastPlayed[name] = now
@@ -2790,29 +2806,36 @@ function Win:_BuildMusic(cfg)
     function M:CycleLoop() self:SetLoop(self.Loop == "all" and "one" or (self.Loop == "one" and "off" or "all")) end
     function M:SetVolume(v)
         self.Volume = math.clamp(v, 0, 1)
-        Tween(self.Sound, 0.15, {Volume = self.Audible and self.Volume or 0}, QUAD)
+        Tween(self.Sound, 0.15, {Volume = self:_EffVol()}, QUAD)
     end
+    function M:_EffVol() return (self.Audible and not self.VidMute) and self.Volume or 0 end
     function M:SetAudible(on)
         self.Audible = on and true or false
-        Tween(self.Sound, on and 0.9 or 0.4, {Volume = self.Audible and self.Volume or 0}, QUAD)
+        Tween(self.Sound, on and 0.9 or 0.4, {Volume = self:_EffVol()}, QUAD)
     end
     function M:GetVolume() return self.Volume end
     -- the music dips briefly while a UI sound plays so the UI sounds are always heard over it
     M._duckTok = 0
     local function Duck()
         local amt = GGDM.DuckAmount or 1
-        if amt >= 1 or M.State ~= "playing" or not M.Audible then return end
+        if amt >= 1 or M.State ~= "playing" or not M.Audible or M.VidMute then return end
         M._duckTok = M._duckTok + 1
         local tok = M._duckTok
         Tween(M.Sound, 0.06, {Volume = M.Volume * amt}, QUAD)
         task.delay(0.35, function()
-            if tok == M._duckTok and M.Sound.Parent then Tween(M.Sound, 0.5, {Volume = M.Audible and M.Volume or 0}, QUAD) end
+            if tok == M._duckTok and M.Sound.Parent then Tween(M.Sound, 0.5, {Volume = M:_EffVol()}, QUAD) end
         end)
     end
     GGDM.DuckMusic = Duck
+    -- a video with sound is on screen: the music fades out for as long as it is, then comes back
+    GGDM._MusicVidMute = function(on)
+        M.VidMute = on and true or false
+        M._duckTok = M._duckTok + 1
+        if M.Sound.Parent then Tween(M.Sound, on and 0.6 or 1.0, {Volume = M:_EffVol()}, QUAD) end
+    end
     function M:Destroy()
         self.Token = self.Token + 1; self.Listeners = {}
-        if GGDM.DuckMusic == Duck then GGDM.DuckMusic = nil end
+        if GGDM.DuckMusic == Duck then GGDM.DuckMusic = nil; GGDM._MusicVidMute = nil end
         pcall(function() self.Sound:Destroy() end)
     end
 
@@ -5142,7 +5165,7 @@ do
                 end
             end
         end
-        local sheets, curSheet = {}, nil
+        local sheets, curSheet, sheetRows = {}, nil, {}
         local function Total() return data.n or #data.frames end
         local function IdxAt(t)
             local c = data._cum
@@ -5166,7 +5189,12 @@ do
                 end
                 -- the sheet is stretched over cols x rows windows and slid so that one cell fills the screen: no pixel maths,
                 -- so it still works when the game shrinks a big image
-                lab.Position = UDim2.fromScale(-(k % data.cols), -(k // data.cols))
+                -- the cell is shown 1.5 texels larger on every side than the window, so the neighbouring frames' edge pixels that the filter
+                -- bleeds in at the borders (the thin lines on the top / left of a frame) fall outside and get clipped
+                local mx, my = 1.5 / data.w, 1.5 / data.h
+                local kc, kr = k % data.cols, k // data.cols
+                lab.Size = UDim2.fromScale(data.cols * (1 + 2 * mx), (sheetRows[si] or 1) * (1 + 2 * my))
+                lab.Position = UDim2.fromScale(-(kc * (1 + 2 * mx)) - mx, -(kr * (1 + 2 * my)) - my)
             end
             v.Idx = n
         end
@@ -5186,6 +5214,7 @@ do
         end
 
         local function Sync() if snd and snd.Parent then snd.Volume = v.Volume end end
+        function v:HasSound() return snd ~= nil and sndReady end
         function v:GetDuration() return data and data._dur or 0 end
         function v:GetTime() return self.Time end
         function v:Seek(t, silent)
@@ -5326,6 +5355,7 @@ do
                             Size = UDim2.fromScale(d.cols, math.max(math.ceil(cnt / d.cols), 1)), ScaleType = Enum.ScaleType.Stretch,
                             Visible = false, Parent = Screen})
                         sheets[i] = lab
+                        sheetRows[i] = math.max(math.ceil(cnt / d.cols), 1)
                         list[#list + 1] = lab
                     end
                     Msg.Text = "Loading images " .. got .. "/" .. N
@@ -5700,6 +5730,51 @@ do
         end
         api.Video = vid
 
+        -- Video focus: share of the picture that is really on screen (inside the screen, not scrolled out, not hidden)
+        local function OnScreen()
+            local ok, r = pcall(function()
+                if not Stage:IsDescendantOf(game) then return 0 end
+                local ap, as = Stage.AbsolutePosition, Stage.AbsoluteSize
+                if as.X <= 0 or as.Y <= 0 then return 0 end
+                local x0, y0, x1, y1 = ap.X, ap.Y, ap.X + as.X, ap.Y + as.Y
+                local node, gui = Stage.Parent, nil
+                while node and node ~= game do
+                    if node:IsA("ScreenGui") or node:IsA("BillboardGui") or node:IsA("SurfaceGui") then gui = node; break end
+                    if node:IsA("GuiObject") then
+                        if not node.Visible then return 0 end
+                        if node.ClipsDescendants or node:IsA("ScrollingFrame") then
+                            local p2, s2 = node.AbsolutePosition, node.AbsoluteSize
+                            x0, y0 = math.max(x0, p2.X), math.max(y0, p2.Y)
+                            x1, y1 = math.min(x1, p2.X + s2.X), math.min(y1, p2.Y + s2.Y)
+                        end
+                    end
+                    node = node.Parent
+                end
+                if not gui then return 0 end
+                if gui:IsA("ScreenGui") and not gui.Enabled then return 0 end
+                local gp, gs = Vector2.new(0, 0), gui.AbsoluteSize
+                local okp, pos = pcall(function() return gui.AbsolutePosition end)
+                if okp and typeof(pos) == "Vector2" then gp = pos end
+                x0, y0 = math.max(x0, gp.X), math.max(y0, gp.Y)
+                x1, y1 = math.min(x1, gp.X + gs.X), math.min(y1, gp.Y + gs.Y)
+                if x1 <= x0 or y1 <= y0 then return 0 end
+                return ((x1 - x0) * (y1 - y0)) / (as.X * as.Y)
+            end)
+            return ok and r or 0
+        end
+        api._onScreen = OnScreen
+        local focusT = 0
+        conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
+            focusT = focusT + (dt or 0)
+            if focusT < 0.15 then return end
+            focusT = 0
+            local on = false
+            if GGDM.VideoFocus ~= false and vid.Playing and vid.HasSound and vid:HasSound() and vid.Volume > 0.02 then
+                on = OnScreen() >= (GGDM.VideoFocusArea or 0.3)
+            end
+            GGDM._SetVideoFocus(api, on)
+        end)
+
         -- fullscreen: the whole stage moves onto a black layer over the window
         api.Fullscreen = false
         function api:SetFullscreen(on)
@@ -5735,6 +5810,7 @@ do
         function api:GetDuration() return vid:GetDuration() end
         function api:Destroy()
             for _, c in ipairs(conns) do c:Disconnect() end
+            GGDM._SetVideoFocus(api, false)
             if fullFrame then fullFrame:Destroy() end
             vid:Destroy()
         end
