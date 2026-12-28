@@ -5568,6 +5568,11 @@ do
         -- square corners: a Frame only clips its children to a rectangle, so with a rounded card the picture's corners would
         -- poke out past the rounded outline (the little patch of picture seen at the corner in the normal, non-fullscreen view)
         for _, c in ipairs(Card:GetChildren()) do if c:IsA("UICorner") then c.CornerRadius = UDim.new(0, 0) end end
+        if cfg._bare then                                        -- inside a video dialog: no card chrome (stroke / hover notch)
+            for _, c in ipairs(Card:GetChildren()) do
+                if c:IsA("UIStroke") then c.Enabled = false elseif c:IsA("Frame") and c.Size.X.Offset == 3 then c.Visible = false end
+            end
+        end
         Card.ClipsDescendants = true
         Card.BackgroundColor3 = Color3.new(0, 0, 0)
         Card:SetAttribute("GGDM_NoTheme", true)
@@ -6047,6 +6052,8 @@ do
         return api
     end
 end
+
+GGDM._RawAddVideo = Container.AddVideo          -- the plain method (the element wrapper below is added later); Win:VideoDialog builds on it
 
 --==================== Liquid switch + slider (GGDM.LiquidSwitch / GGDM.LiquidSlider) ====================--
 -- WindUI's glass toggle, ported 1:1: squircle track, a white pill thumb that grows to 1.5x while it is pressed and shows the animated
@@ -8825,6 +8832,137 @@ function GGDM:SetLanguage(code) local w = GGDM._LastWindow; return w and w:SetLa
 
 -- Popup: a dialog with icon/thumbnail-free layout; buttons {Title, Callback, Variant = "Primary"|...}
 function GGDM:Popup(c) local w = GGDM._LastWindow; if w then return w:Popup(c) end end
+-- Win:VideoDialog{Title, Width = 480, Modal = false, Draggable = true, Resizable = true, Position = UDim2, OnClose = fn,
+--                 + every AddVideo option: Image / ImagePattern / Json, Sound, Aspect ("16:9" ...), Fit, Controls, Loop, Autoplay, Volume, Speed, Pad ...}
+-- A floating window with a title bar: drag it by the bar, resize it from the corner grip, close with the X.  Returns an api:
+--   d:Close()  d:Play() :Pause() :Toggle() :Seek(t) :SetVolume(v) :SetSpeed(x) :SetFit(b) :SetAspect(a) :SetControls(b) :SetTitle(t) :SetWidth(px)
+--   d.Video (the player)   d.Frame (the window)   d.Closed
+GGDM._DlgZ = 100
+function Win:VideoDialog(cfg)
+    if self.Destroyed then return end
+    cfg = cfg or {}
+    local W0 = math.clamp(tonumber(cfg.Width) or 480, 240, 900)
+    local BAR = 38
+    Sfx("DialogOpen")
+    local modal = cfg.Modal == true
+    local Parent = self.TopRoot
+    local Overlay
+    if modal then
+        Overlay = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Theme.Backdrop, BackgroundTransparency = 1, BorderSizePixel = 0,
+            Position = UDim2.fromOffset(-100, -100), Size = UDim2.new(1, 200, 1, 200), ZIndex = 100, Parent = self.TopRoot})
+        Tween(Overlay, 0.25, {BackgroundTransparency = 0.45})
+        Parent = Overlay
+    end
+    GGDM._DlgZ = GGDM._DlgZ + 1
+    local Wrap = Create("Frame", {Name = "GGDM_VideoDialog", AnchorPoint = Vector2.new(0.5, 0.5), Position = cfg.Position or UDim2.new(0.5, 0, 0.5, 20),
+        Size = UDim2.fromOffset(W0, BAR + math.floor(W0 * 9 / 16)), BackgroundTransparency = 1, ZIndex = GGDM._DlgZ, Parent = Parent})
+    local Scale = Create("UIScale", {Scale = 0.85, Parent = Wrap})
+    local Shadow = Create("Frame", {Position = UDim2.fromOffset(6, 8), Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.6,
+        BorderSizePixel = 0, ZIndex = 1, Parent = Wrap})
+    local Box = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 2, Parent = Wrap})
+    Box:SetAttribute("GGDM_NoTheme", true)
+    local Bar = Create("Frame", {Size = UDim2.new(1, 0, 0, BAR), BackgroundColor3 = Theme.White, BorderSizePixel = 0, ZIndex = 5, Parent = Box},
+        {Grad({Theme.Accent2, Theme.Accent, Theme.AccentDark}, 0)})
+    local TitleL = Label({Text = cfg.Title or "Video", Font = Fonts.Title, TextSize = 15, TextColor3 = Theme.White, TextTruncate = Enum.TextTruncate.AtEnd,
+        Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -60, 1, 0), ZIndex = 6, Parent = Bar})
+    local XBtn = Create("TextButton", {Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0),
+        Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1, ZIndex = 7, Parent = Bar})
+    XIcon(XBtn, 12, Theme.White)
+    local Body = Create("Frame", {Position = UDim2.fromOffset(0, BAR), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 3, Parent = Box},
+        {Create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder})})
+    local Outline = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 20, Parent = Wrap})
+    local ost = Stroke(Theme.AccentLight, 1.5, 0.35); ost.Parent = Outline
+
+    -- the video itself: an ordinary AddVideo in a body that is the width of the window
+    local cont = setmetatable({Window = self, Tab = {Cards = {}, Search = {}, Elements = {}}, Page = Body, Holder = Body, Order = 0}, Container)
+    local vc = {}
+    for k, x in pairs(cfg) do vc[k] = x end
+    vc.Title, vc._bare, vc.Width, vc.Modal, vc.Position, vc.OnClose = nil, true, nil, nil, nil, nil
+    if vc.Aspect == nil and vc.Ratio == nil and vc.Shape == nil and vc.AspectRatio == nil and not vc.AspectW then vc.Aspect = "16:9" end
+    if vc.MaxHeight == nil then vc.MaxHeight = 700 end
+    if vc.Autoplay == nil then vc.Autoplay = true end
+    local api = GGDM._RawAddVideo(cont, vc)
+    local d = {Frame = Wrap, Video = api.Video, Closed = false, Player = api}
+
+    local function Fit()                                 -- window height follows the video (its shape comes from Aspect)
+        Wrap.Size = UDim2.fromOffset(Wrap.Size.X.Offset, BAR + math.max(Body.AbsoluteSize.Y / math.max(Scale.Scale, 0.01), 40))
+    end
+    local fitConn = Body:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit)
+    task.defer(Fit)
+    local function Front() GGDM._DlgZ = GGDM._DlgZ + 1; Wrap.ZIndex = GGDM._DlgZ end
+    Wrap.InputBegan:Connect(function(i) if i.UserInputType == MB1 or i.UserInputType == TOUCH then Front() end end)
+
+    -- after the pop-in the window is anchored by its top-left corner, so moving / resizing never shifts it around
+    local anchored = false
+    local function Anchor()
+        if anchored then return end
+        anchored = true
+        local base = Parent.AbsolutePosition
+        local tl = Wrap.AbsolutePosition
+        Wrap.AnchorPoint = Vector2.new(0, 0)
+        Wrap.Position = UDim2.fromOffset(tl.X - base.X, tl.Y - base.Y)
+    end
+    task.delay(0.4, Anchor)
+    -- move: drag the title bar (kept inside the screen)
+    if cfg.Draggable ~= false then
+        local grab, startTL
+        self:_BindDrag(Bar, nil, function(pos)
+            if not grab then Anchor(); grab = pos; startTL = Wrap.AbsolutePosition - Parent.AbsolutePosition end
+            local root = Parent.AbsoluteSize
+            local x = math.clamp(startTL.X + (pos.X - grab.X), 60 - Wrap.AbsoluteSize.X, root.X - 60)
+            local y = math.clamp(startTL.Y + (pos.Y - grab.Y), 0, root.Y - BAR)
+            Wrap.Position = UDim2.fromOffset(x, y)
+        end, function() grab = nil; Front() end, function() grab = nil end)
+    end
+    -- resize: the grip in the corner changes the width, the height follows the shape
+    if cfg.Resizable ~= false then
+        local Grip = Create("TextButton", {Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 1), Position = UDim2.fromScale(1, 1), Size = UDim2.fromOffset(26, 26),
+            BackgroundTransparency = 1, ZIndex = 30, Parent = Wrap})
+        for i = 1, 3 do
+            Create("Frame", {AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -3, 1, -3 - (i - 1) * 5), Size = UDim2.fromOffset(4 + (i - 1) * 5, 2),
+                BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 31, Rotation = 0, Parent = Grip})
+        end
+        local g0, w0
+        self:_BindDrag(Grip, nil, function(pos)
+            if not g0 then Anchor(); g0 = pos; w0 = Wrap.Size.X.Offset end
+            local root = Parent.AbsoluteSize
+            local nw = math.clamp(w0 + (pos.X - g0.X) / math.max(Scale.Scale, 0.01), 260, math.max(260, math.min(1100, root.X - 20)))
+            Wrap.Size = UDim2.fromOffset(nw, Wrap.Size.Y.Offset)
+        end, function() g0 = nil end, function() g0 = nil end)
+    end
+
+    function d:Close()
+        if self.Closed then return end
+        self.Closed = true
+        Sfx("DialogClose")
+        pcall(function() api:SetFullscreen(false) end)
+        pcall(function() api:Pause() end)
+        if fitConn then fitConn:Disconnect() end
+        Tween(Scale, 0.22, {Scale = 0.85}, QUINT, IN)
+        Tween(Shadow, 0.2, {BackgroundTransparency = 1})
+        if Overlay then Tween(Overlay, 0.22, {BackgroundTransparency = 1}) end
+        task.delay(0.25, function()
+            pcall(function() api:Destroy() end)
+            pcall(function() (Overlay or Wrap):Destroy() end)
+        end)
+        if cfg.OnClose then task.spawn(pcall, cfg.OnClose, self) end
+    end
+    XBtn.MouseButton1Click:Connect(function() d:Close() end)
+    XBtn.MouseEnter:Connect(function() Tween(XBtn, 0.15, {BackgroundTransparency = 0.7}) end)
+    XBtn.MouseLeave:Connect(function() Tween(XBtn, 0.2, {BackgroundTransparency = 1}) end)
+
+    for _, m in ipairs({"Play", "Pause", "Toggle", "Stop", "Seek", "SetVolume", "SetLoop", "SetSpeed", "SetFit", "SetAspect", "SetControls", "SetFullscreen", "IsPlaying", "GetTime", "GetDuration"}) do
+        d[m] = function(_, ...) if api[m] then return api[m](api, ...) end end
+    end
+    function d:SetTitle(t) TitleL.Text = tostring(t or "") end
+    function d:SetWidth(w) Wrap.Size = UDim2.fromOffset(math.clamp(tonumber(w) or W0, 240, 1100), Wrap.Size.Y.Offset) end
+    Tween(Scale, 0.35, {Scale = 1}, BACK)
+    return d
+end
+GGDM.VideoDialog = function(_, c) local w = GGDM._LastWindow; if w then return w:VideoDialog(c) end end
+Win.VideoWindow = Win.VideoDialog
+Win.VideoPopup = Win.VideoDialog
+
 function Win:Popup(c)
     c = c or {}
     local btns = {}
