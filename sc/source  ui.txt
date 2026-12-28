@@ -5231,10 +5231,15 @@ do
             end
             -- the cell is shown 1.5 texels larger on every side than the window, so the neighbouring frames' edge pixels that the filter
             -- bleeds in at the borders (the thin lines on the top / left of a frame) fall outside and get clipped
-            local mx, my = 1.5 / data.w, 1.5 / data.h
+            -- sheets made by the converter carry a `pad` gutter (edge pixels repeated around every cell) so nothing from the neighbouring
+            -- frames can bleed in; older sheets have none, so the outer 1.5 texels of the cell are cropped instead
+            local g = tonumber(data.pad) or 0
+            local c = g > 0 and 0 or 1.5
+            local vw, vh = data.w - 2 * c, data.h - 2 * c                    -- texels that fill the screen
+            local sw, sh = data.w + 2 * g, data.h + 2 * g                     -- one cell incl. gutter
             local kc, kr = k % data.cols, k // data.cols
-            lab.Size = UDim2.fromScale(data.cols * (1 + 2 * mx), (sheetRows[si] or 1) * (1 + 2 * my))
-            lab.Position = UDim2.fromScale(-(kc * (1 + 2 * mx)) - mx, -(kr * (1 + 2 * my)) - my)
+            lab.Size = UDim2.fromScale(data.cols * sw / vw, (sheetRows[si] or 1) * sh / vh)
+            lab.Position = UDim2.fromScale(-(kc * sw + g + c) / vw, -(kr * sh + g + c) / vh)
             v.Idx = n
         end
         local function GoTo(n)                                   -- show frame n (1-based), replaying from a keyframe when needed
@@ -5347,7 +5352,7 @@ do
             local fw, fh = tonumber(cfg.FrameWidth or cfg.FrameW), tonumber(cfg.FrameHeight or cfg.FrameH)
             if n and cols and fw and fh then
                 src = {mode = "sheet", w = fw, h = fh, cols = cols, n = n, per = tonumber(cfg.PerSheet) or (#imgs == 1 and n or cols),
-                    fps = tonumber(cfg.FPS or cfg.Fps) or 10, delays = cfg.Delays, sheets = imgs}
+                    fps = tonumber(cfg.FPS or cfg.Fps) or 10, delays = cfg.Delays, sheets = imgs, pad = tonumber(cfg.Pad or cfg.Gutter)}
             else
                 warn("[GGDM] video: Image needs Frames, Columns, FrameWidth and FrameHeight")
             end
@@ -5571,7 +5576,7 @@ do
         vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
             Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
-            PerSheet = cfg.PerSheet, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Fit = cfg.Fit, fit = cfg.fit,
+            PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Fit = cfg.Fit, fit = cfg.fit,
             Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
             OnReady = function(...) if aspect == "auto" then task.defer(ShapeCard) end if cfg.OnReady then return cfg.OnReady(...) end end, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
                 if cfg.OnState then cfg.OnState(p) end
