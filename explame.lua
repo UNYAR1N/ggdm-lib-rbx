@@ -331,7 +331,7 @@ WT:AddVideo({
     Image = "https://techtools.cz/paste-api/pastes/vdo/raw",
     FrameWidth = 584, FrameHeight = 329, Columns = 7, Frames = 80,
     FPS = 8,
-    Sound = "https://techtools.cz/paste-api/pastes/vdos/raw",
+    Sound = "",
     Height = 220,
     Fit = true,
     Controls = true,
