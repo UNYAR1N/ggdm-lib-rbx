@@ -5072,11 +5072,12 @@ do
 
     function VID.New(cfg)
         cfg = cfg or {}
-        local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8}
+        local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8, Speed = cfg.Speed or 1}
         local Screen = Create("Frame", {Name = "GGDM_Video", BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
             ClipsDescendants = true, Size = cfg.Size or UDim2.fromScale(1, 1), Position = cfg.Position, AnchorPoint = cfg.AnchorPoint,
             LayoutOrder = cfg.LayoutOrder or 0, ZIndex = cfg.ZIndex or 1, Parent = cfg.Parent}, {Corner(cfg.Corner or 8)})
         v.Frame = Screen
+        Screen:SetAttribute("GGDM_NoTheme", true)           -- the theme recolour pass must never touch picture pixels
         local Aspect = Create("UIAspectRatioConstraint", {AspectRatio = 16 / 9, AspectType = Enum.AspectType.FitWithinMaxSize, Parent = Screen})
         if cfg.Fill then Aspect.Parent = nil end
         local Msg = Label({Text = "Loading...", TextSize = 13, TextColor3 = Color3.new(1, 1, 1), Size = UDim2.fromScale(1, 1),
@@ -5142,7 +5143,9 @@ do
                     lab.Visible = true
                     curSheet = lab
                 end
-                lab.ImageRectOffset = Vector2.new((k % data.cols) * data.w, (k // data.cols) * data.h)
+                -- the sheet is stretched over cols x rows windows and slid so that one cell fills the screen: no pixel maths,
+                -- so it still works when the game shrinks a big image
+                lab.Position = UDim2.fromScale(-(k % data.cols), -(k // data.cols))
             end
             v.Idx = n
         end
@@ -5164,18 +5167,22 @@ do
         local function Sync() if snd and snd.Parent then snd.Volume = v.Volume end end
         function v:GetDuration() return data and data._dur or 0 end
         function v:GetTime() return self.Time end
-        function v:Seek(t)
+        function v:Seek(t, silent)
             if not data then return end
             t = math.clamp(t or 0, 0, math.max(self:GetDuration() - 0.001, 0))
             self.Time = t
             GoTo(IdxAt(t))
-            if snd and sndReady then pcall(function() snd.TimePosition = t end) end
+            if not silent and snd and sndReady then pcall(function() snd.TimePosition = t end) end
+        end
+        function v:SetSpeed(x)
+            self.Speed = math.clamp(tonumber(x) or 1, 0.25, 4)
+            if snd then pcall(function() snd.PlaybackSpeed = self.Speed end) end
         end
         function v:Play()
             if destroyed or self.Playing then return end
             if data and self.Idx >= Total() and not self.Loop then self:Seek(0) end
             self.Playing = true
-            if snd and sndReady then pcall(function() snd.TimePosition = self.Time; snd:Play() end) end
+            if snd and sndReady then pcall(function() snd.TimePosition = self.Time; snd.PlaybackSpeed = self.Speed; snd:Play() end) end
             if cfg.OnState then task.spawn(pcall, cfg.OnState, true) end
         end
         function v:Pause()
@@ -5214,7 +5221,7 @@ do
             if not (v.Ready and v.Playing and data) then return end
             local total = Total()
             local dur = data._dur
-            if snd and sndReady and snd.IsPlaying then v.Time = snd.TimePosition else v.Time = v.Time + dt end
+            if snd and sndReady and snd.IsPlaying then v.Time = snd.TimePosition else v.Time = v.Time + dt * v.Speed end
             if v.Time >= dur - 0.001 then
                 if v.Loop then
                     v.Time = 0
@@ -5289,8 +5296,9 @@ do
                     if not img then bad = true end
                     got = got + 1
                     if img then
+                        local cnt = math.min(d.per, d.n - (i - 1) * d.per)
                         local lab = Create("ImageLabel", {Name = "Sheet" .. i, BackgroundTransparency = 1, BorderSizePixel = 0, Image = img,
-                            ImageRectSize = Vector2.new(d.w, d.h), Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Stretch,
+                            Size = UDim2.fromScale(d.cols, math.max(math.ceil(cnt / d.cols), 1)), ScaleType = Enum.ScaleType.Stretch,
                             Visible = false, Parent = Screen})
                         sheets[i] = lab
                         list[#list + 1] = lab
@@ -5333,67 +5341,291 @@ do
         return Container.AddVideo(self, cfg)
     end
 
+    -- little icons drawn from Frames (no font glyphs, no assets)
+    local function PolyTri(parent, w, h, color, left, z)
+        local rows = 14
+        local box = Create("Frame", {Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, ZIndex = z, Parent = parent})
+        for i = 0, rows - 1 do
+            local f = 1 - math.abs((i + 0.5) / rows * 2 - 1)
+            local bw = math.max(w * f, 0.5)
+            Create("Frame", {BackgroundColor3 = color, BorderSizePixel = 0, ZIndex = z, Size = UDim2.new(0, bw, 0, h / rows + 0.6),
+                Position = UDim2.new(0, left and (w - bw) or 0, 0, i * h / rows), Parent = box})
+        end
+        return box
+    end
+    local function Bar(parent, x, y, w, h, color, z, rot)
+        return Create("Frame", {BackgroundColor3 = color, BorderSizePixel = 0, ZIndex = z, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+            Rotation = rot or 0, Parent = parent})
+    end
+    local function Fmt(t) t = math.max(0, math.floor(t or 0)); return string.format("%d:%02d", t // 60, t % 60) end
+    local SPEEDS = {0.5, 0.75, 1, 1.25, 1.5, 2}
+
+    -- Container:AddVideo{Json | Image..., Sound, Height, Loop, Autoplay, Volume, Title, Controls}
+    -- YouTube-style player: click = play/pause, double click = fullscreen, drag the red bar, volume, speed, loop; the bar hides while playing.
     function Container:AddVideo(cfg)
         cfg = cfg or {}
         local Card = self:_Card(cfg.Height or 220, false, cfg.Title, cfg.Tooltip, false)
         Card.ClipsDescendants = true
         Card.BackgroundColor3 = Color3.new(0, 0, 0)
-        local holder = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = Card})
+        Card:SetAttribute("GGDM_NoTheme", true)
+        local Stage = Create("Frame", {Name = "Stage", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
+            ClipsDescendants = true, Parent = Card})
         local Center = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
-            BackgroundTransparency = 1, Parent = holder})
-        local vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+            BackgroundTransparency = 1, Parent = Stage})
+        local api = {}
+        local vid
+        vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
             Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
-            PerSheet = cfg.PerSheet, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays,
-            Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 10,
+            PerSheet = cfg.PerSheet, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed,
+            Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
             OnReady = cfg.OnReady, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
                 if cfg.OnState then cfg.OnState(p) end
             end})
-        local api = {}
-        if cfg.Controls ~= false and not cfg._gif then
-            local Bar = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 34),
-                BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 100, Parent = Card})
-            local Play = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromOffset(34, 34),
-                ZIndex = 101, Parent = Bar})
-            local Tri = Label({Text = "▶", TextSize = 14, TextColor3 = Color3.new(1, 1, 1), Size = UDim2.fromScale(1, 1), TextXAlignment = CENTER,
-                ZIndex = 102, Parent = Play})
-            local Pause = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(12, 14), AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5), Visible = false, ZIndex = 102, Parent = Play})
-            for i = 0, 1 do
-                Create("Frame", {BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Size = UDim2.new(0, 4, 1, 0),
-                    Position = UDim2.new(0, i * 8, 0, 0), ZIndex = 103, Parent = Pause})
+        local W1 = Color3.new(1, 1, 1)
+        local conns = {}
+        local fullFrame
+        local lastAct = os.clock()
+        local hoverCtl, dragging, volDrag = false, false, false
+        local function Poke() lastAct = os.clock() end
+
+        local Click = Create("TextButton", {Name = "Click", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+            ZIndex = 90, Parent = Stage})
+        -- big centre play mark (fades in when paused)
+        local Big = Create("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(60, 60),
+            BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0, GroupTransparency = 1, ZIndex = 95, Parent = Stage}, {Round()})
+        local BigScale = Create("UIScale", {Scale = 0.8, Parent = Big})
+        local bigPlay = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 96, Parent = Big})
+        local bp = PolyTri(bigPlay, 20, 24, W1, false, 96); bp.Position = UDim2.fromOffset(24, 18)
+        local bigPause = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 96, Parent = Big})
+        Bar(bigPause, 20, 18, 7, 24, W1, 96); Bar(bigPause, 33, 18, 7, 24, W1, 96)
+        local function Flash(playing)              -- the YouTube "pop" when you press play / pause
+            bigPlay.Visible = not playing; bigPause.Visible = playing
+            Big.GroupTransparency = 0; BigScale.Scale = 0.8
+            Tween(BigScale, 0.45, {Scale = 1.35}, QUINT)
+            Tween(Big, 0.45, {GroupTransparency = 1}, QUINT)
+        end
+
+        if cfg.Controls == false or cfg._gif then
+            Click.MouseButton1Click:Connect(function() vid:Toggle() end)
+            api.Video = vid
+        else
+            local Ctl = Create("CanvasGroup", {Name = "Controls", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 64),
+                BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 0, ZIndex = 100, Parent = Stage})
+            local Shade = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 100, Parent = Ctl})
+            Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.25)}), Parent = Shade})
+            local RED = Color3.fromRGB(255, 48, 64)
+            -- progress ---------------------------------------------------
+            local Hit = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8),
+                Size = UDim2.new(1, -20, 0, 18), ZIndex = 102, Parent = Ctl})
+            local Rail = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = W1,
+                BackgroundTransparency = 0.7, BorderSizePixel = 0, ZIndex = 103, Parent = Hit}, {Round()})
+            local Fill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = RED, BorderSizePixel = 0, ZIndex = 104, Parent = Rail}, {Round()})
+            local Knob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(0, 0), BackgroundColor3 = RED,
+                BorderSizePixel = 0, ZIndex = 105, Parent = Rail}, {Round()})
+            local Tip = Create("Frame", {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0, 0, 0, -8), Size = UDim2.fromOffset(46, 20), BackgroundColor3 = Color3.new(0, 0, 0),
+                BackgroundTransparency = 0.25, BorderSizePixel = 0, Visible = false, ZIndex = 110, Parent = Hit}, {Corner(4)})
+            local TipL = Label({Text = "0:00", Font = Fonts.Mono, TextSize = 11, TextColor3 = W1, Size = UDim2.fromScale(1, 1), TextXAlignment = CENTER, ZIndex = 111, Parent = Tip})
+            -- buttons row --------------------------------------------------
+            local Row = Create("Frame", {Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 30), BackgroundTransparency = 1, ZIndex = 102, Parent = Ctl})
+            local function Btn(x, w)
+                return Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(x, 0), Size = UDim2.fromOffset(w, 30), ZIndex = 103, Parent = Row})
             end
-            local TimeL = Label({Text = "0:00", Font = Fonts.Mono, TextSize = 11, TextColor3 = Color3.new(1, 1, 1), Position = UDim2.new(1, -52, 0, 0),
-                Size = UDim2.fromOffset(46, 34), TextXAlignment = RIGHT, ZIndex = 101, Parent = Bar})
-            local Track = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.75,
-                BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 40, 0.5, 0), Size = UDim2.new(1, -100, 0, 4),
-                ZIndex = 101, Parent = Bar}, {Round()})
-            local Fill = Create("Frame", {BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1), ZIndex = 102, Parent = Track}, {Round()})
-            local function Mark(p) Tri.Visible = not p; Pause.Visible = p end
-            Play.MouseButton1Click:Connect(function() Sfx("Click"); vid:Toggle(); Mark(vid.Playing) end)
-            Track.InputBegan:Connect(function(input)
-                if input.UserInputType ~= MB1 and input.UserInputType ~= TOUCH then return end
-                local w = Track.AbsoluteSize.X
-                if w <= 0 then return end
-                vid:Seek(math.clamp((input.Position.X - Track.AbsolutePosition.X) / w, 0, 1) * vid:GetDuration())
+            local PlayB = Btn(0, 32)
+            local playIc = PolyTri(PlayB, 12, 15, W1, false, 104); playIc.Position = UDim2.fromOffset(11, 7)
+            local pauseIc = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(32, 30), Visible = false, ZIndex = 104, Parent = PlayB})
+            Bar(pauseIc, 10, 7, 4, 16, W1, 104); Bar(pauseIc, 18, 7, 4, 16, W1, 104)
+            -- volume
+            local VolB = Btn(34, 30)
+            local spk = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(30, 30), ZIndex = 104, Parent = VolB})
+            Bar(spk, 6, 11, 5, 8, W1, 104)
+            local cone = PolyTri(spk, 8, 16, W1, true, 104); cone.Position = UDim2.fromOffset(10, 7)
+            local w1b, w2b = Bar(spk, 21, 12, 2, 6, W1, 104), Bar(spk, 25, 9, 2, 12, W1, 104)
+            local slash = Bar(spk, 22, 6, 2, 18, RED, 106, 45); slash.Visible = false
+            local VolS = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(66, 0), Size = UDim2.fromOffset(0, 30),
+                ClipsDescendants = true, ZIndex = 103, Parent = Row})
+            local VRail = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 0), Size = UDim2.new(1, -8, 0, 3), BackgroundColor3 = W1,
+                BackgroundTransparency = 0.6, BorderSizePixel = 0, ZIndex = 104, Parent = VolS}, {Round()})
+            local VFill = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = W1, BorderSizePixel = 0, ZIndex = 105, Parent = VRail}, {Round()})
+            local VKnob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = W1,
+                BorderSizePixel = 0, ZIndex = 106, Parent = VRail}, {Round()})
+            local volOpen = false
+            local function VolOpen(o)
+                if o == volOpen then return end
+                volOpen = o
+                Tween(VolS, 0.2, {Size = UDim2.fromOffset(o and 64 or 0, 30)}, QUINT)
+            end
+            local TimeL = Label({Text = "0:00 / 0:00", Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, Position = UDim2.fromOffset(72, 0), Size = UDim2.fromOffset(100, 30),
+                TextXAlignment = LEFT, ZIndex = 103, Parent = Row})
+            -- right side: fullscreen, loop, speed
+            local FsB = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+                Size = UDim2.fromOffset(32, 30), ZIndex = 103, Parent = Row})
+            local fsIc = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(32, 30), ZIndex = 104, Parent = FsB})
+            for _, c in ipairs({{9, 8, false, false}, {23, 8, true, false}, {9, 22, false, true}, {23, 22, true, true}}) do
+                local x, y, r, b = c[1], c[2], c[3], c[4]
+                Bar(fsIc, r and x - 5 or x, b and y - 2 or y, 6, 2, W1, 104)
+                Bar(fsIc, r and x - 2 or x, b and y - 6 or y, 2, 6, W1, 104)
+            end
+            local function Pill(rightX, w, text)
+                local b = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = W1, BackgroundTransparency = 0.88, AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -rightX, 0.5, 0), Size = UDim2.fromOffset(w, 22), ZIndex = 103, Parent = Row}, {Corner(11)})
+                local l = Label({Text = text, Font = Fonts.Mono, TextSize = 11, TextColor3 = W1, Size = UDim2.fromScale(1, 1), TextXAlignment = CENTER, ZIndex = 104, Parent = b})
+                return b, l
+            end
+            local SpB, SpL = Pill(38, 42, "1x")
+            local LpB, LpL = Pill(86, 44, "loop")
+
+            -- behaviour ----------------------------------------------------------
+            local function Mark()
+                playIc.Visible = not vid.Playing; pauseIc.Visible = vid.Playing
+            end
+            local function SetVolIcon()
+                local vv = vid.Volume
+                w1b.Visible = vv > 0.05; w2b.Visible = vv > 0.5; slash.Visible = vv <= 0.05
+                VFill.Size = UDim2.fromScale(vv, 1)
+                VKnob.Position = UDim2.fromScale(vv, 0.5)
+            end
+            local function DoToggle() vid:Toggle(); Mark(); Flash(vid.Playing); Poke() end
+            local lastClick = 0
+            Click.MouseButton1Click:Connect(function()
+                Poke()
+                local now = os.clock()
+                if now - lastClick < 0.32 then lastClick = 0; api:SetFullscreen(not api.Fullscreen); return end
+                lastClick = now
+                task.delay(0.33, function()
+                    if lastClick == now then lastClick = 0; DoToggle() end
+                end)
             end)
-            local function Fmt(t) t = math.floor(t); return string.format("%d:%02d", t // 60, t % 60) end
-            api._conn = RunService.RenderStepped:Connect(function()
-                if not Card.Parent then return end
+            PlayB.MouseButton1Click:Connect(function() Sfx("Click"); DoToggle() end)
+            local preMute = 0.8
+            VolB.MouseButton1Click:Connect(function()
+                Poke()
+                if vid.Volume > 0.05 then preMute = vid.Volume; vid:SetVolume(0) else vid:SetVolume(preMute > 0.05 and preMute or 0.8) end
+                SetVolIcon()
+            end)
+            VolB.MouseEnter:Connect(function() VolOpen(true) end)
+            Row.MouseLeave:Connect(function() if not volDrag then VolOpen(false) end end)
+            local function VolFromX(x)
+                local w = VRail.AbsoluteSize.X
+                if w <= 0 then return end
+                vid:SetVolume(math.clamp((x - VRail.AbsolutePosition.X) / w, 0, 1)); SetVolIcon()
+            end
+            VolS.InputBegan:Connect(function(input)
+                if input.UserInputType == MB1 or input.UserInputType == TOUCH then volDrag = true; VolFromX(input.Position.X) end
+            end)
+            SpB.MouseButton1Click:Connect(function()
+                Poke()
+                local cur = 3
+                for i, sp in ipairs(SPEEDS) do if math.abs(sp - (vid.Speed or 1)) < 0.01 then cur = i end end
+                local nxt = SPEEDS[cur % #SPEEDS + 1]
+                vid:SetSpeed(nxt); SpL.Text = (nxt == math.floor(nxt) and tostring(nxt) or tostring(nxt)) .. "x"
+            end)
+            local function LoopLook() LpB.BackgroundTransparency = vid.Loop and 0.55 or 0.88; LpB.BackgroundColor3 = vid.Loop and RED or W1 end
+            LpB.MouseButton1Click:Connect(function() Poke(); vid:SetLoop(not vid.Loop); LoopLook() end)
+            FsB.MouseButton1Click:Connect(function() Poke(); api:SetFullscreen(not api.Fullscreen) end)
+
+            -- progress: hover grows the bar, drag scrubs (picture follows live, sound re-syncs on release)
+            local function Frac(x)
+                local w = Rail.AbsoluteSize.X
+                if w <= 0 then return 0 end
+                return math.clamp((x - Rail.AbsolutePosition.X) / w, 0, 1)
+            end
+            local hoverBar = false
+            local function Grow(on)
+                Tween(Rail, 0.15, {Size = UDim2.new(1, 0, 0, on and 5 or 3)})
+                Tween(Knob, 0.15, {Size = UDim2.fromOffset(on and 13 or 0, on and 13 or 0)})
+            end
+            local wasPlaying = false
+            local function Scrub(x, final)
+                local f = Frac(x)
                 local d = vid:GetDuration()
-                Mark(vid.Playing)
-                if d > 0 then
-                    Fill.Size = UDim2.fromScale(math.clamp(vid.Time / d, 0, 1), 1)
-                    TimeL.Text = Fmt(vid.Time) .. " / " .. Fmt(d)
+                Fill.Size = UDim2.fromScale(f, 1); Knob.Position = UDim2.fromScale(f, 0.5)
+                TipL.Text = Fmt(f * d); Tip.Position = UDim2.new(math.clamp(f, 0.06, 0.94), 0, 0, -8)
+                vid:Seek(f * d, not final)
+            end
+            Hit.MouseEnter:Connect(function() hoverBar = true; Grow(true) end)
+            Hit.MouseLeave:Connect(function() hoverBar = false; Tip.Visible = false; if not dragging then Grow(false) end end)
+            Hit.InputChanged:Connect(function(input)
+                if input.UserInputType == MMOVE and not dragging then
+                    local f = Frac(input.Position.X)
+                    Tip.Visible = true; TipL.Text = Fmt(f * vid:GetDuration()); Tip.Position = UDim2.new(math.clamp(f, 0.06, 0.94), 0, 0, -8)
                 end
             end)
-            TimeL.Size = UDim2.fromOffset(80, 34); TimeL.Position = UDim2.new(1, -86, 0, 0)
-            Track.Size = UDim2.new(1, -140, 0, 4)
+            Hit.InputBegan:Connect(function(input)
+                if input.UserInputType == MB1 or input.UserInputType == TOUCH then
+                    dragging = true; wasPlaying = vid.Playing
+                    if wasPlaying then vid:Pause() end
+                    Grow(true); Tip.Visible = true; Scrub(input.Position.X, false)
+                end
+            end)
+            conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
+                if dragging and (input.UserInputType == MMOVE or input.UserInputType == TOUCH) then Scrub(input.Position.X, false); Poke()
+                elseif volDrag and (input.UserInputType == MMOVE or input.UserInputType == TOUCH) then VolFromX(input.Position.X) end
+            end)
+            conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
+                if input.UserInputType ~= MB1 and input.UserInputType ~= TOUCH then return end
+                if dragging then
+                    dragging = false; Scrub(input.Position.X, true)
+                    if not hoverBar then Grow(false); Tip.Visible = false end
+                    if wasPlaying then vid:Play() end
+                    Mark()
+                end
+                if volDrag then volDrag = false end
+            end)
+            conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input, gp)
+                if input.KeyCode == Enum.KeyCode.Escape and api.Fullscreen then api:SetFullscreen(false) end
+            end)
+            Stage.InputChanged:Connect(function(input) if input.UserInputType == MMOVE or input.UserInputType == TOUCH then Poke() end end)
+            Stage.InputBegan:Connect(function(input) if input.UserInputType == TOUCH or input.UserInputType == MB1 then Poke() end end)
+            Ctl.MouseEnter:Connect(function() hoverCtl = true end)
+            Ctl.MouseLeave:Connect(function() hoverCtl = false end)
+
+            local shown = true
+            conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+                if not Card.Parent and not api.Fullscreen then return end
+                local d = vid:GetDuration()
+                Mark()
+                if d > 0 and not dragging then
+                    local f = math.clamp(vid.Time / d, 0, 1)
+                    Fill.Size = UDim2.fromScale(f, 1); Knob.Position = UDim2.fromScale(f, 0.5)
+                end
+                TimeL.Text = Fmt(vid.Time) .. " / " .. Fmt(d)
+                local want = (not vid.Playing) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6)
+                if want ~= shown then
+                    shown = want
+                    Tween(Ctl, want and 0.15 or 0.35, {GroupTransparency = want and 0 or 1})
+                    Ctl.Active = false
+                end
+                if not vid.Playing and Big.GroupTransparency >= 0.99 and vid.Ready and d > 0 and vid.Idx and vid.Idx <= 1 and vid.Time <= 0.01 then
+                    -- first frame, never played: leave the big play mark visible like YouTube
+                    bigPlay.Visible = true; bigPause.Visible = false
+                    Big.GroupTransparency = 0.05; BigScale.Scale = 1
+                end
+            end)
+            SetVolIcon(); LoopLook(); Mark()
+            api.Video = vid
         end
-        local clickTog = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, -34),
-            ZIndex = 90, Parent = Card})
-        clickTog.MouseButton1Click:Connect(function() vid:Toggle() end)
-        api.Video = vid
+
+        -- fullscreen: the whole stage moves onto a black layer over the window
+        api.Fullscreen = false
+        function api:SetFullscreen(on)
+            on = on and true or false
+            if on == self.Fullscreen then return end
+            if on then
+                local gui = Card:FindFirstAncestorOfClass("ScreenGui")
+                if not gui then return end
+                fullFrame = Create("Frame", {Name = "GGDM_VideoFullscreen", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
+                    Active = true, ZIndex = 5000, Parent = gui})
+                fullFrame:SetAttribute("GGDM_NoTheme", true)
+                Stage.Parent = fullFrame
+                self.Fullscreen = true
+            else
+                Stage.Parent = Card
+                if fullFrame then fullFrame:Destroy(); fullFrame = nil end
+                self.Fullscreen = false
+            end
+            Poke()
+        end
         function api:Play() vid:Play() end
         function api:Pause() vid:Pause() end
         function api:Stop() vid:Stop() end
@@ -5401,10 +5633,15 @@ do
         function api:Seek(t) vid:Seek(t) end
         function api:SetVolume(x) vid:SetVolume(x) end
         function api:SetLoop(b) vid:SetLoop(b) end
+        function api:SetSpeed(x) vid:SetSpeed(x) end
         function api:IsPlaying() return vid:IsPlaying() end
         function api:GetTime() return vid:GetTime() end
         function api:GetDuration() return vid:GetDuration() end
-        function api:Destroy() if api._conn then api._conn:Disconnect() end vid:Destroy() end
+        function api:Destroy()
+            for _, c in ipairs(conns) do c:Disconnect() end
+            if fullFrame then fullFrame:Destroy() end
+            vid:Destroy()
+        end
         return api
     end
 end
