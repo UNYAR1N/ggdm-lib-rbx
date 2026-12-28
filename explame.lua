@@ -331,6 +331,8 @@ WT:AddGif({
     FrameWidth = 466, FrameHeight = 256, Columns = 4, Frames = 30,
     FPS = 20,
     Height = 220,
+    Controls = true,
+    Fit = false,
     Loop = true,
     Autoplay = true,
 })
