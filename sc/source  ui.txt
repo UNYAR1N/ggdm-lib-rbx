@@ -5565,6 +5565,9 @@ do
             Card.Position = UDim2.new(0.5, 0, 0, 0)
             Card.Size = UDim2.fromOffset(math.floor(w + 0.5), math.floor(h + 0.5))
         end
+        -- square corners: a Frame only clips its children to a rectangle, so with a rounded card the picture's corners would
+        -- poke out past the rounded outline (the little patch of picture seen at the corner in the normal, non-fullscreen view)
+        for _, c in ipairs(Card:GetChildren()) do if c:IsA("UICorner") then c.CornerRadius = UDim.new(0, 0) end end
         Card.ClipsDescendants = true
         Card.BackgroundColor3 = Color3.new(0, 0, 0)
         Card:SetAttribute("GGDM_NoTheme", true)
