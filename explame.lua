@@ -365,7 +365,24 @@ WT:Button({Title = "Rich notify", Callback = function()
     Window:Notify({Title = "Update", Content = "A new version is available", Icon = "lucide:download", Duration = 8,
         Buttons = {{Title = "Later"}, {Title = "Update", Variant = "Primary", Callback = function() print("update") end}}})
 end})
-
+WT:AddButton({
+    Title = "EXIT GAME", Description = "quit current",
+    Tooltip = "quit current game",
+    Callback = function()
+        Window:Dialog({
+            Title = "Confirm",
+            Content = "Do you want to continue?",
+            Buttons = {
+                {Title = "Cancel"},
+                {Title = "Confirm", Primary = true, Callback = function()
+                    Window:Notify({Title = "Success", Content = "Confirmed", Type = "Success"})
+                    wait(1.2)
+                    game:Shutdown()
+                end},
+            },
+        })
+    end,
+})
 -- load the "default" config automatically if it exists (silent when missing)
 Window:LoadConfig("default", true)
 Window:Notify({Title = "GGDM", Content = "Loaded successfully", Type = "Success", Duration = 5})
