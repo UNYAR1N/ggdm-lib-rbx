@@ -5223,10 +5223,11 @@ do
                 task.spawn(function()
                     local t = 0
                     while not destroyed and curSheet == lab and lab.Parent and not lab.IsLoaded and t < 8 do t = t + 0.25; task.wait(0.25) end
+                    -- IsLoaded is not reliable for local (custom asset) images, so this is only a note in the console, never text on the video
                     if not destroyed and curSheet == lab and lab.Parent and not lab.IsLoaded then
-                        Msg.Text = "Image sheet " .. si .. " does not load - it may be too big for this device. Re-convert with a 2048 sheet (or smaller)."
-                        Msg.Visible = true
-                    elseif Msg.Visible and not bufSheet and v.Ready then Msg.Visible = false end
+                        warn("[GGDM] video: sheet " .. si .. " still reports IsLoaded = false (if the picture is black it may be too big for this device: use a 2048 sheet)")
+                    end
+                    if Msg.Visible and not bufSheet and v.Ready then Msg.Visible = false end
                 end)
             end
             -- the cell is shown 1.5 texels larger on every side than the window, so the neighbouring frames' edge pixels that the filter
