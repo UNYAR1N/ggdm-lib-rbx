@@ -5415,11 +5415,63 @@ do
     local function Fmt(t) t = math.max(0, math.floor(t or 0)); return string.format("%d:%02d", t // 60, t % 60) end
     local SPEEDS = {0.5, 0.75, 1, 1.25, 1.5, 2}
 
+    -- Screen shapes: Aspect = "youtube" / "square" / "tiktok" / "ig" / "4:3" / "21:9" / 1.5 (width / height) / {16, 9} / "auto" (= the picture's own shape)
+    local ASPECTS = {
+        youtube = 16 / 9, yt = 16 / 9, landscape = 16 / 9, wide = 16 / 9, widescreen = 16 / 9, hd = 16 / 9, twitter = 16 / 9, x = 16 / 9,
+        square = 1, sq = 1, ["1:1"] = 1, igsquare = 1, instagramsquare = 1, profile = 1,
+        ig = 4 / 5, instagram = 4 / 5, igportrait = 4 / 5, portrait = 4 / 5, facebook = 4 / 5, fb = 4 / 5,
+        tiktok = 9 / 16, reels = 9 / 16, reel = 9 / 16, shorts = 9 / 16, story = 9 / 16, stories = 9 / 16, igstory = 9 / 16, vertical = 9 / 16, phone = 9 / 16, snap = 9 / 16,
+        cinema = 21 / 9, cinematic = 21 / 9, ultrawide = 21 / 9, scope = 2.39,
+        classic = 4 / 3, tv = 4 / 3, old = 4 / 3, ipad = 4 / 3, photo = 3 / 2, film = 3 / 2,
+    }
+    GGDM.VideoAspects = ASPECTS
+    local function ParseAspect(a)
+        if a == nil or a == false then return nil end
+        if type(a) == "number" then return a > 0 and a or nil end
+        if type(a) == "table" then
+            local w, h = tonumber(a[1] or a.W or a.Width), tonumber(a[2] or a.H or a.Height)
+            if w and h and w > 0 and h > 0 then return w / h end
+            return nil
+        end
+        if type(a) ~= "string" then return nil end
+        local k = a:lower():gsub("[%s_%-]", "")
+        if tonumber(k) and tonumber(k) > 0 then return tonumber(k) end          -- "1.5"
+        if k == "auto" or k == "source" or k == "original" or k == "native" then return "auto" end
+        if ASPECTS[k] then return ASPECTS[k] end
+        local w, h = k:match("^(%d+%.?%d*)[:x/](%d+%.?%d*)$")
+        w, h = tonumber(w), tonumber(h)
+        if w and h and w > 0 and h > 0 then return w / h end
+        return nil
+    end
+    GGDM.ParseAspect = ParseAspect
+
     -- Container:AddVideo{Json | Image..., Sound, Height, Loop, Autoplay, Volume, Title, Controls}
     -- YouTube-style player: click = play/pause, double click = fullscreen, drag the red bar, volume, speed, loop; the bar hides while playing.
     function Container:AddVideo(cfg)
         cfg = cfg or {}
-        local Card = self:_Card(cfg.Height or 220, false, cfg.Title, cfg.Tooltip, false)
+        local conns_shape
+        local api = {}
+        local Card, Outer = self:_Card(cfg.Height or 220, false, cfg.Title, cfg.Tooltip, false)
+        local aspect = ParseAspect(cfg.Aspect or cfg.Ratio or cfg.Shape or cfg.AspectRatio)
+        if not aspect and tonumber(cfg.AspectW) and tonumber(cfg.AspectH) then aspect = ParseAspect({cfg.AspectW, cfg.AspectH}) end     -- AspectW = 9, AspectH = 16
+        local maxH = cfg.MaxHeight or 460
+        local function ShapeCard()
+            local r = aspect
+            if r == "auto" then
+                local d = api and api.Video and api.Video.GetData and api.Video:GetData()
+                r = d and d.w and d.h and d.w / d.h or nil
+            end
+            if not r then return end
+            local avail = Outer.AbsoluteSize.X
+            if avail <= 0 then return end
+            local h = math.min(avail / r, maxH)
+            local w = math.min(h * r, avail)
+            h = w / r
+            Outer.Size = UDim2.new(1, 0, 0, math.floor(h + 0.5))
+            Card.AnchorPoint = Vector2.new(0.5, 0)
+            Card.Position = UDim2.new(0.5, 0, 0, 0)
+            Card.Size = UDim2.fromOffset(math.floor(w + 0.5), math.floor(h + 0.5))
+        end
         Card.ClipsDescendants = true
         Card.BackgroundColor3 = Color3.new(0, 0, 0)
         Card:SetAttribute("GGDM_NoTheme", true)
@@ -5427,16 +5479,19 @@ do
             ClipsDescendants = true, Parent = Card})
         local Center = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
             BackgroundTransparency = 1, Parent = Stage})
-        local api = {}
         local vid
         vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
             Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
             PerSheet = cfg.PerSheet, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Fit = cfg.Fit, fit = cfg.fit,
             Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
-            OnReady = cfg.OnReady, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
+            OnReady = function(...) if aspect == "auto" then task.defer(ShapeCard) end if cfg.OnReady then return cfg.OnReady(...) end end, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
                 if cfg.OnState then cfg.OnState(p) end
             end})
+        if aspect then
+            ShapeCard()
+            conns_shape = Outer:GetPropertyChangedSignal("AbsoluteSize"):Connect(ShapeCard)
+        end
         local ctlOn = cfg.Controls
         if ctlOn == nil then ctlOn = cfg.Control end
         if ctlOn == nil then ctlOn = cfg.controls end
@@ -5879,6 +5934,7 @@ do
         function api:SetVolume(x) vid:SetVolume(x) end
         function api:SetLoop(b) vid:SetLoop(b) end
         function api:SetSpeed(x) vid:SetSpeed(x); if api._speedLook then api._speedLook() end end
+        function api:SetAspect(a) aspect = ParseAspect(a); if aspect then ShapeCard() else Card.Size = UDim2.fromScale(1, 1); Card.AnchorPoint = Vector2.new(0, 0); Card.Position = UDim2.new(); Outer.Size = UDim2.new(1, 0, 0, cfg.Height or 220) end end
         function api:SetFit(b) vid:SetFit(b); if api._fitLook then api._fitLook() end end
         function api:SetControls(b) ctlOn = b and true or false; if api._ctl then api._ctl.Visible = ctlOn and shown end; if not ctlOn and api._closePops then api._closePops() end end
         function api:IsPlaying() return vid:IsPlaying() end
@@ -5887,6 +5943,7 @@ do
         function api:Destroy()
             for _, c in ipairs(conns) do c:Disconnect() end
             GGDM._SetVideoFocus(api, false)
+            if conns_shape then conns_shape:Disconnect() end
             if fullFrame then fullFrame:Destroy() end
             vid:Destroy()
         end
