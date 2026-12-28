@@ -5079,10 +5079,31 @@ do
         v.Frame = Screen
         Screen:SetAttribute("GGDM_NoTheme", true)           -- the theme recolour pass must never touch picture pixels
         local Aspect = Create("UIAspectRatioConstraint", {AspectRatio = 16 / 9, AspectType = Enum.AspectType.FitWithinMaxSize, Parent = Screen})
-        if cfg.Fill then Aspect.Parent = nil end
         local Msg = Label({Text = "Loading...", TextSize = 13, TextColor3 = Color3.new(1, 1, 1), Size = UDim2.fromScale(1, 1),
             TextXAlignment = CENTER, ZIndex = 50, Parent = Screen})
         local data, pool, used, curZ = nil, {}, 0, 0
+        -- Fit = true: the whole picture is visible (letterbox).  Fit = false: the picture fills the area and the overflow is cropped.
+        local fit = cfg.Fit
+        if fit == nil then fit = cfg.fit end
+        v.Fit = fit ~= false
+        local baseSize = cfg.Size or UDim2.fromScale(1, 1)
+        local layConn
+        local function Layout()
+            local par = Screen.Parent
+            if v.Fit or not par or not data then
+                Aspect.Parent = Screen
+                Screen.Size = baseSize
+                return
+            end
+            Aspect.Parent = nil
+            local pw, ph = par.AbsoluteSize.X, par.AbsoluteSize.Y
+            if pw <= 0 or ph <= 0 then return end
+            local ar = data.w / data.h
+            local w, h = pw, pw / ar
+            if h < ph then h, w = ph, ph * ar end
+            Screen.Size = UDim2.fromOffset(math.ceil(w), math.ceil(h))
+        end
+        function v:SetFit(b) self.Fit = b and true or false; Layout() end
         local snd, sndReady, conn = nil, false, nil
         local destroyed = false
 
@@ -5202,6 +5223,7 @@ do
             destroyed = true
             self.Playing = false
             if conn then conn:Disconnect(); conn = nil end
+            if layConn then layConn:Disconnect(); layConn = nil end
             if snd then pcall(function() snd:Stop(); snd:Destroy() end); snd = nil end
             Screen:Destroy()
         end
@@ -5265,6 +5287,8 @@ do
             data = d
             if v.Loop == nil then v.Loop = d.loop ~= false and d.loop ~= 0 end
             Aspect.AspectRatio = d.w / d.h
+            Layout()
+            if Screen.Parent then layConn = Screen.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout) end
             local soundSrc = cfg.Sound
             if soundSrc == nil then soundSrc = d.snd end
             local function Audio()
@@ -5377,11 +5401,17 @@ do
         vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
             Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
-            PerSheet = cfg.PerSheet, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed,
+            PerSheet = cfg.PerSheet, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Fit = cfg.Fit, fit = cfg.fit,
             Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
             OnReady = cfg.OnReady, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
                 if cfg.OnState then cfg.OnState(p) end
             end})
+        local ctlOn = cfg.Controls
+        if ctlOn == nil then ctlOn = cfg.Control end
+        if ctlOn == nil then ctlOn = cfg.controls end
+        if ctlOn == nil then ctlOn = cfg.control end
+        if ctlOn == nil then ctlOn = not cfg._gif end           -- videos show the bar by default, gifs do not
+        ctlOn = ctlOn and true or false
         local W1 = Color3.new(1, 1, 1)
         local conns = {}
         local fullFrame
@@ -5406,12 +5436,10 @@ do
             Tween(Big, 0.45, {GroupTransparency = 1}, QUINT)
         end
 
-        if cfg.Controls == false or cfg._gif then
-            Click.MouseButton1Click:Connect(function() vid:Toggle() end)
-            api.Video = vid
-        else
+        do
             local Ctl = Create("CanvasGroup", {Name = "Controls", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 64),
-                BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 0, ZIndex = 100, Parent = Stage})
+                BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 0, ZIndex = 100, Visible = ctlOn, Parent = Stage})
+            api._ctl = Ctl
             local Shade = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 100, Parent = Ctl})
             Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.25)}), Parent = Shade})
             local RED = Color3.fromRGB(255, 48, 64)
@@ -5474,6 +5502,7 @@ do
             end
             local SpB, SpL = Pill(38, 42, "1x")
             local LpB, LpL = Pill(86, 44, "loop")
+            local FtB, FtL = Pill(136, 42, "fit")
 
             -- behaviour ----------------------------------------------------------
             local function Mark()
@@ -5522,6 +5551,9 @@ do
             end)
             local function LoopLook() LpB.BackgroundTransparency = vid.Loop and 0.55 or 0.88; LpB.BackgroundColor3 = vid.Loop and RED or W1 end
             LpB.MouseButton1Click:Connect(function() Poke(); vid:SetLoop(not vid.Loop); LoopLook() end)
+            local function FitLook() FtL.Text = vid.Fit and "fit" or "fill" end
+            FtB.MouseButton1Click:Connect(function() Poke(); vid:SetFit(not vid.Fit); FitLook() end)
+            api._fitLook = FitLook
             FsB.MouseButton1Click:Connect(function() Poke(); api:SetFullscreen(not api.Fullscreen) end)
 
             -- progress: hover grows the bar, drag scrubs (picture follows live, sound re-syncs on release)
@@ -5590,7 +5622,7 @@ do
                     Fill.Size = UDim2.fromScale(f, 1); Knob.Position = UDim2.fromScale(f, 0.5)
                 end
                 TimeL.Text = Fmt(vid.Time) .. " / " .. Fmt(d)
-                local want = (not vid.Playing) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6)
+                local want = ctlOn and ((not vid.Playing) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6))
                 if want ~= shown then
                     shown = want
                     Tween(Ctl, want and 0.15 or 0.35, {GroupTransparency = want and 0 or 1})
@@ -5605,6 +5637,7 @@ do
             SetVolIcon(); LoopLook(); Mark()
             api.Video = vid
         end
+        api.Video = vid
 
         -- fullscreen: the whole stage moves onto a black layer over the window
         api.Fullscreen = false
@@ -5634,6 +5667,8 @@ do
         function api:SetVolume(x) vid:SetVolume(x) end
         function api:SetLoop(b) vid:SetLoop(b) end
         function api:SetSpeed(x) vid:SetSpeed(x) end
+        function api:SetFit(b) vid:SetFit(b); if api._fitLook then api._fitLook() end end
+        function api:SetControls(b) ctlOn = b and true or false; if api._ctl then api._ctl.Visible = ctlOn end end
         function api:IsPlaying() return vid:IsPlaying() end
         function api:GetTime() return vid:GetTime() end
         function api:GetDuration() return vid:GetDuration() end
