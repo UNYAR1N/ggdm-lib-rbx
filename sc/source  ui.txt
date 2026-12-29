@@ -1923,7 +1923,7 @@ function GGDM:CreateWindow(cfg)
             c.Desc.TextColor3 = Theme.SubText:Lerp(CARD_SUB, sel)
             c.Index.TextTransparency = 0.82 - sel * 0.35
         end
-    end, true)
+    end)
 
     local frameN, decorDt = 0, 0
     self:_Conn(RunService.RenderStepped, function(dt)
