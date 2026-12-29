@@ -848,6 +848,10 @@ end
 -- src: asset id (number/numeric string), rbxassetid://..., raw link https://..., or a file path in the executor workspace
 -- cb(image) is called with a string usable as ImageLabel.Image (or nil if it could not be loaded)
 local ImgCache = {}
+-- GGDM.VideoDebug = true  (or Debug = true on a video) shows an overlay that says WHICH job caused each hitch
+local ProfEv = {}
+function GGDM._Prof(name, ms) ProfEv[#ProfEv + 1] = {os.clock(), name, ms or 0}; if #ProfEv > 40 then table.remove(ProfEv, 1) end end
+function GGDM._ProfEvents() return ProfEv end
 function GGDM.ResolveImage(src, cb)
     if type(src) == "number" then return cb("rbxassetid://" .. math.floor(src)) end
     if type(src) ~= "string" or src == "" then return cb(nil) end
@@ -871,9 +875,13 @@ function GGDM.ResolveImage(src, cb)
                     warn("[GGDM] failed to load image: " .. src)
                     return cb(nil)
                 end
+                local t0 = os.clock()
                 FS.Write(path, body)
+                GGDM._Prof("writefile " .. math.floor(#body / 1024) .. "KB", (os.clock() - t0) * 1000)
             end
+            local t1 = os.clock()
             local ok, asset = pcall(getcustomasset, path)
+            GGDM._Prof("getcustomasset", (os.clock() - t1) * 1000)
             if ok and asset then ImgCache[src] = asset; cb(asset) else cb(nil) end
         end)
         return
@@ -5175,6 +5183,7 @@ do
         local streamWindow, streamLoad, streamFailed
         local bufSheet, resumeSnd, wantIdx
         local swapId, syncT, winSi = 0, 0, nil
+        local dbg
         local function Total() return data.n or #data.frames end
         local function IdxAt(t)
             local c = data._cum
@@ -5248,6 +5257,7 @@ do
                 -- so a sheet that is still decoding never shows as a blink; every other sheet sits invisible but "visible"
                 -- (transparency 1) so the engine keeps its texture ready
                 local old = curSheet
+                GGDM._Prof("sheet switch", 0)
                 swapId = swapId + 1
                 local myId = swapId
                 lab.ZIndex = 2; lab.Visible = true; lab.ImageTransparency = 0
@@ -5361,6 +5371,36 @@ do
             if destroyed then return end
             if not Screen.Parent then return end
             if not (v.Ready and v.Playing and data) then return end
+            if cfg.Debug or GGDM.VideoDebug then
+                local now = os.clock()
+                if not dbg then
+                    dbg = {lbl = Create("TextLabel", {Name = "GGDM_VideoDebug", BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0,
+                        Size = UDim2.new(1, 0, 0, 74), Position = UDim2.fromOffset(0, 0), TextColor3 = Color3.fromRGB(120, 255, 140), Font = Enum.Font.Code, TextSize = 11,
+                        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true, ZIndex = 50, Parent = Screen}),
+                        worst = 0, n = 0, sum = 0, spikes = {}, upd = now, byCause = {}}
+                    dbg.lbl:SetAttribute("GGDM_NoTheme", true)
+                end
+                dbg.n = dbg.n + 1; dbg.sum = dbg.sum + dt
+                if dt > dbg.worst then dbg.worst = dt end
+                if dt > 0.034 then                                  -- slower than ~30 fps: what ran just before this frame?
+                    local cause = "unknown (render/other scripts)"
+                    for _, e in ipairs(GGDM._ProfEvents()) do
+                        if e[1] >= now - dt - 0.05 and e[1] <= now then cause = e[2] .. (e[3] > 0 and (" " .. string.format("%.0f", e[3]) .. "ms") or "") end
+                    end
+                    dbg.spikes[#dbg.spikes + 1] = string.format("%.0fms  %s", dt * 1000, cause)
+                    if #dbg.spikes > 4 then table.remove(dbg.spikes, 1) end
+                    local key = cause:gsub("%s%d+KB", ""):gsub("%s[%d%.]+ms", "")
+                    dbg.byCause[key] = (dbg.byCause[key] or 0) + 1
+                end
+                if now - dbg.upd > 0.5 then
+                    dbg.upd = now
+                    local cs = {}
+                    for k, c in pairs(dbg.byCause) do cs[#cs + 1] = k .. " x" .. c end
+                    dbg.lbl.Text = string.format("fps %.0f  worst %.0fms  t=%.1f  idx=%d  %s\ncauses: %s\n%s", dbg.n / math.max(dbg.sum, 1e-3), dbg.worst * 1000, v.Time, v.Idx,
+                        bufSheet and "BUFFERING" or "", table.concat(cs, ", "), table.concat(dbg.spikes, "\n"))
+                    dbg.n, dbg.sum, dbg.worst = 0, 0, 0
+                end
+            end
             if bufSheet then return end                         -- waiting for a sheet: the clock stands still
             local total = Total()
             local dur = data._dur
@@ -5488,6 +5528,7 @@ do
                             sheetRows[i] = rows
                             -- start decoding the texture now, while it is still invisible
                             local newLab = sheets[i]
+                            GGDM._Prof("new sheet label", 0)
                             if v.Ready and curSheet and curSheet.Visible and curSheet ~= newLab then
                                 newLab.ZIndex = 0; newLab.ImageTransparency = 0; newLab.Visible = true       -- hidden behind the opaque picture: only to make the engine upload it
                                 task.delay(0.8, function() if newLab.Parent and newLab ~= curSheet then newLab.Visible = false; newLab.ImageTransparency = 1 end end)
@@ -5517,6 +5558,7 @@ do
                 end
                 for i, lab in pairs(sheets) do
                     if (i < cur - 1 or i > cur + AHEAD + 1) and lab ~= curSheet then
+                        GGDM._Prof("destroy old sheet", 0)
                         sheets[i] = nil; pcall(function() lab:Destroy() end)
                     end
                 end
@@ -5666,7 +5708,7 @@ do
         vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
             Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
-            PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Smooth = cfg.Smooth, Fit = cfg.Fit, fit = cfg.fit,
+            PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Smooth = cfg.Smooth, Debug = cfg.Debug, Fit = cfg.Fit, fit = cfg.fit,
             Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
             OnReady = function(...) if aspect == "auto" then task.defer(ShapeCard) end if cfg.OnReady then return cfg.OnReady(...) end end, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
                 if cfg.OnState then cfg.OnState(p) end
