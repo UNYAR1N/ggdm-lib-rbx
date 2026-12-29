@@ -388,7 +388,7 @@ end
 -- GGDM.SfxGain = 1.6 (louder / quieter UI sounds)   GGDM.DuckAmount = 0.55 (1 = never dip the music)
 GGDM.SfxGain, GGDM.DuckAmount = 1.6, 0.55
 -- Video focus: while a video that has a soundtrack, is playing and has >= GGDM.VideoFocusArea (0.3) of its picture on screen, the music
--- fades out and UI sounds are held back.  GGDM.VideoFocus = false turns it off.   GGDM._SfxDuringVideo = true keeps UI sounds.
+-- fades out (UI sounds keep playing).  GGDM.VideoFocus = false turns it off.   GGDM.MuteSfxDuringVideo = true also holds the UI sounds back.
 GGDM.VideoFocus, GGDM.VideoFocusArea = true, 0.3
 local VidFocus, VidFocusN = {}, 0
 -- videos that are playing and really on screen: the decorative backdrop (stars, bars, glow) is slowed down meanwhile, the game gets the frames
@@ -420,7 +420,7 @@ function GGDM:Play(name, speedMul, volMul)
     if name == "Hover" and IsMobile then return end
     local d = GGDM.Sounds[name]
     if not d or not d.Id or d.Id == "" then return end
-    if (GGDM._VidFocusN or 0) > 0 and not GGDM._SfxDuringVideo then return end      -- a video with sound is on screen: no UI sounds over it
+    if (GGDM._VidFocusN or 0) > 0 and GGDM.MuteSfxDuringVideo and not GGDM._SfxDuringVideo then return end      -- optional: hold UI sounds back while a video with sound is on screen
     local now = os.clock()
     if now - (lastPlayed[name] or 0) < (d.Gap or 0.02) then return end
     lastPlayed[name] = now
