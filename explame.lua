@@ -361,6 +361,98 @@ WT:AddVideo({
 -- stand-alone:
 -- local v = GGDM.Video.New({Parent = someFrame, Json = ..., Sound = ...})
 -- v:Play() v:Pause() v:Seek(2.5) v:SetVolume(0.6) v:Destroy()
+
+--==================== Video / GIF extras (every option of the video player) ====================--
+-- the same clip is reused below, so every line here runs as it is
+local clip = {
+    Image = "https://techtools.cz/paste-api/pastes/vdo/raw",
+    FrameWidth = 584, FrameHeight = 329, Columns = 7, Frames = 80, FPS = 8,
+    Sound = "https://techtools.cz/paste-api/pastes/vdos/raw",
+}
+local function clipWith(extra) local t = {} for k, v in pairs(clip) do t[k] = v end for k, v in pairs(extra) do t[k] = v end return t end
+
+-- Aspect: a name (youtube / square / tiktok / ig / reel / story / portrait / cinema / ultrawide ...), a number, "9:16", "16/9", {9, 16} or AspectW/AspectH.
+-- Height = card height when no Aspect; with Aspect the card follows the width (MaxHeight caps it)
+WT:AddVideo(clipWith({Title = "Aspect = 'square'", Aspect = "square", Autoplay = false}))
+WT:AddVideo(clipWith({Title = "Aspect = '9:16' (tiktok / reels)", Aspect = "9:16", MaxHeight = 380, Autoplay = false}))
+WT:AddVideo(clipWith({Title = "Aspect = 1.5 (number)", Aspect = 1.5, Autoplay = false}))
+WT:AddVideo(clipWith({Title = "AspectW / AspectH", AspectW = 21, AspectH = 9, Autoplay = false, Fit = false}))
+
+-- Player options: Speed, Loop, Volume, Controls (the YouTube-style bar), Fit (false = fill the frame), Autoplay
+local Player2 = WT:AddVideo(clipWith({
+    Title = "Options demo", Height = 200, Speed = 1, Loop = true, Volume = 0.6, Controls = true, Fit = true, Autoplay = false,
+    -- Smooth = true,           -- cross-fades to the next frame (smoother at low fps, a soft fade on hard cuts); off by default
+    -- Debug = true,            -- green box on the video that says which job caused every hitch (or set GGDM.VideoDebug = true for all videos)
+}))
+WT:AddButtonRow({Buttons = {
+    {Title = "Play", Callback = function() Player2:Play() end},
+    {Title = "Pause", Callback = function() Player2:Pause() end},
+    {Title = "Seek 2s", Callback = function() Player2:Seek(2) end},
+    {Title = "2x", Callback = function() Player2:SetSpeed(2) end},
+}})
+WT:AddButtonRow({Buttons = {
+    {Title = "Fit", Callback = function() Player2:SetFit(true) end},
+    {Title = "Fill", Callback = function() Player2:SetFit(false) end},
+    {Title = "No bar", Callback = function() Player2:SetControls(false) end},
+    {Title = "Bar", Callback = function() Player2:SetControls(true) end},
+}})
+WT:AddButtonRow({Buttons = {
+    {Title = "Aspect 16:9", Callback = function() Player2:SetAspect("youtube") end},
+    {Title = "Aspect 1:1", Callback = function() Player2:SetAspect("square") end},
+    {Title = "Fullscreen", Callback = function() Player2:SetFullscreen(true) end},
+    {Title = "Smooth on", Callback = function() Player2:SetSmooth(true) end},
+}})
+
+-- Several videos: MultiPlay = false pauses every other video when this one starts (GGDM.MultiPlay = false does it for all, default true)
+local MA = WT:AddVideo(clipWith({Title = "Video A (MultiPlay = false)", Height = 150, MultiPlay = false, Autoplay = false}))
+local MB = WT:AddVideo(clipWith({Title = "Video B (MultiPlay = false)", Height = 150, MultiPlay = false, Autoplay = false}))
+
+-- Video focus: while a video WITH sound is playing and >= 30% of it is on screen (or fullscreen) the background music fades out.
+-- UI sounds keep playing. Settings (put them before CreateWindow if you want them from the start):
+--   GGDM.VideoFocus = false            -- never touch the music
+--   GGDM.VideoFocusArea = 0.5          -- how much of the picture must be on screen
+--   GGDM.MuteSfxDuringVideo = true     -- also hold back UI sounds while a video is in focus
+--   GGDM.VideoDebug = true             -- debug box on every video
+
+-- Long clips: the converter writes ImagePattern + SheetCount (+ PerSheet) when it makes many sheets; the library streams them
+-- (current sheet + 2 ahead, the rest only downloaded to the disk cache) and shows "Buffering..." if the link is too slow
+-- WT:AddVideo({
+--     Title = "Long clip", Height = 220, FrameWidth = 960, FrameHeight = 540, Columns = 2, Frames = 1440, FPS = 24, PerSheet = 6,
+--     ImagePattern = "https://raw.githubusercontent.com/you/repo/main/clip_{n}.jpg", SheetCount = 240,
+--     Sound = "https://raw.githubusercontent.com/you/repo/main/clip.wav",
+-- })
+
+-- GIF: same options (frames come from the converter; delays are per frame)
+-- WT:AddGif({Title = "Gif", Image = "https://.../gif.png", FrameWidth = 320, FrameHeight = 240, Columns = 6, Frames = 24, FPS = 12, Height = 180, Loop = true})
+
+-- Video window: a floating window with a title bar, X, drag and a resize grip (Win:VideoDialog / Win:VideoWindow / GGDM:VideoDialog)
+local VD
+WT:AddButton({Title = "Open video window", Description = "floating, draggable, resizable", Callback = function()
+    if VD and not VD.Closed then VD:Close() end
+    VD = Window:VideoDialog(clipWith({
+        Title = "Video window", Width = 420, Aspect = "youtube", Autoplay = true, Loop = true,
+        Draggable = true, Resizable = true,
+        -- Modal = true,            -- dim the game behind it
+        -- Position = UDim2.fromScale(0.5, 0.4),
+        OnClose = function() print("video window closed") end,
+    }))
+end})
+WT:AddButtonRow({Buttons = {
+    {Title = "Window: pause", Callback = function() if VD and not VD.Closed then VD:Pause() end end},
+    {Title = "Window: wider", Callback = function() if VD and not VD.Closed then VD:SetWidth(640) end end},
+    {Title = "Window: close", Callback = function() if VD and not VD.Closed then VD:Close() end end},
+}})
+
+--==================== Links ====================--
+-- GGDM.OpenLink(url) opens the browser (executor open-url function -> GuiService:OpenBrowserWindow -> copies the link and tells you)
+WT:AddLinkButton({Title = "Open website", Description = "opens the browser", Link = "https://ggdmcv.vercel.app"})   -- also WT:AddLink("https://...")
+WT:AddButton({Title = "Open + do something", Link = "https://ggdmcv.vercel.app", Callback = function() print("link opened") end})
+WT:AddButtonRow({Buttons = {
+    {Title = "Site", Link = "https://ggdmcv.vercel.app"},
+    {Title = "Copy only", Callback = function() if setclipboard then setclipboard("https://ggdmcv.vercel.app") end end},
+}})
+-- the key screen's "Get Key" button copies AND opens the link; GGDM.KeyOpenLink = false keeps it copy-only
+
 WT:Colorpicker({Title = "Colorpicker", Flag = "demo_color", Default = Color3.fromRGB(139, 92, 246), Transparency = 0, Callback = function(c, a) print(c, a) end})
 WT:Input({Title = "Input", Flag = "demo_input", Placeholder = "type here"})
 WT:Keybind({Title = "Keybind", Flag = "demo_key", Value = "F", Callback = function() print("key") end})
@@ -402,6 +494,152 @@ WT:AddButton({
         })
     end,
 })
+
+--==================== Everything else in the library (one tab, each line is a tiny demo) ====================--
+local API = Window:AddTab("API", "every other function", "lucide:code")
+
+-- ---- layout: AddHStack / AddRow (side by side), AddVStack (stacked), AddSpacer, AddColumns, AddGroup ----
+API:AddSection("Layout")
+local Row = API:AddHStack({Gap = 8})
+Row:AddButton({Title = "Left"})
+Row:AddButton({Title = "Right", Primary = true})
+local Col = API:AddVStack({Gap = 4})
+Col:AddLabel("VStack: first")
+Col:AddLabel("VStack: second")
+API:AddSpacer(16)
+
+-- ---- liquid controls as their own functions (same as Type = "Liquid") ----
+API:AddLiquidToggle({Title = "AddLiquidToggle", Default = true, Callback = function(v) print("liquid toggle", v) end})
+API:AddLiquidSlider({Title = "AddLiquidSlider", Min = 0, Max = 100, Default = 30, Callback = function(v) print("liquid slider", v) end})
+
+-- ---- 3D viewer: any Model / BasePart (cloned); drag to rotate ----
+API:AddSection("Viewport")
+do
+    local part = Instance.new("Part")
+    part.Size = Vector3.new(4, 4, 4); part.Color = Color3.fromRGB(139, 92, 246); part.Material = Enum.Material.SmoothPlastic
+    local vp = API:AddViewport({Title = "AddViewport", Object = part, Height = 170, Interactive = true})
+    -- vp:SetObject(model) / vp:Focus() / vp:SetCamera(cam) / vp:SetInteractive(false) / vp:SetHeight(220) / vp:GetObject()
+end
+
+-- ---- tab API: SetTitle / SetDesc / SetIcon / SetHidden / Select / ScrollToTheElement / Lock ----
+API:AddSection("Tab functions")
+API:AddButtonRow({Buttons = {
+    {Title = "Rename tab", Callback = function() API:SetTitle("API (renamed)") end},
+    {Title = "New desc", Callback = function() API:SetDesc("changed description") end},
+    {Title = "New icon", Callback = function() API:SetIcon("lucide:star") end},
+}})
+API:AddButtonRow({Buttons = {
+    {Title = "Hide About tab", Callback = function() About:SetHidden(true) end},
+    {Title = "Show About tab", Callback = function() About:SetHidden(false) end},
+    {Title = "Go to Home", Callback = function() Home:Select() end},
+}})
+API:AddButtonRow({Buttons = {
+    {Title = "Lock all here", Callback = function() API:LockAll() end},
+    {Title = "Unlock all", Callback = function() API:UnlockAll() end},
+    {Title = "Count locked", Callback = function() print("locked elements:", #API:GetLocked(), "unlocked:", #API:GetUnlocked()) end},
+}})
+API:AddButton({Title = "Scroll to the first element", Callback = function() API:ScrollToTheElement(1) end})
+
+-- ---- window functions ----
+API:AddSection("Window")
+Window:OnOpen(function() print("UI opened") end)
+Window:OnClose(function() print("UI closed") end)
+Window:OnDestroy(function() print("UI destroyed") end)
+Window:OnTabChange(function(tab) print("tab changed") end)
+API:AddButtonRow({Buttons = {
+    {Title = "SetTitle", Callback = function() Window:SetTitle("GGDM Hub") end},
+    {Title = "SetAuthor", Callback = function() Window:SetAuthor("by me") end},
+    {Title = "SetLogoText", Callback = function() Window:SetLogoText("HB") end},
+}})
+API:AddButtonRow({Buttons = {
+    {Title = "Close UI", Callback = function() Window:Close(); task.delay(1.5, function() Window:Open() end) end},
+    {Title = "Select tab 2", Callback = function() Window:SelectTab(2) end},
+    {Title = "Languages", Callback = function() for _, l in ipairs(Window:GetLanguages()) do print(l.Code, l.Name) end end},
+}})
+API:AddButtonRow({Buttons = {
+    {Title = "Panel glass on", Callback = function() Window:SetPanelBackground(true) end},
+    {Title = "Panel glass off", Callback = function() Window:SetPanelBackground(false) end},
+    {Title = "Toggle transp.", Callback = function() Window:ToggleTransparency(true) end},
+}})
+API:AddSlider({Title = "Backdrop transparency", Min = 0, Max = 100, Default = 30, Suffix = "%",
+    Callback = function(v) Window:SetBackgroundTransparency(v / 100) end})
+-- Window:SetBackgroundImage("rbxassetid://123456")      -- picture behind the UI (id / raw link)
+-- Window:SetBackgroundImageTransparency(0.6)
+-- Window:SetToggleKey("RightShift")                     -- keyboard key that opens / closes the UI
+-- Window:DisableTopbarButtons({"close"})                -- hides the round Destroy button
+-- Window:EditOpenButton({OnlyMobile = false, Draggable = true, Scale = 1.1, Color = Color3.fromRGB(255, 120, 80), StrokeThickness = 2})
+-- Window:LockAll() / Window:UnlockAll() / Window:GetLocked() / Window:GetUnlocked()   -- lock every element of every tab
+
+-- ---- audio: sound effects, music, visualizer ----
+API:AddSection("Audio functions")
+Window:SetSfxGain(1.6)         -- UI sounds loudness (0 - 6)
+Window:SetMusicDuck(0.55)      -- how far the music is lowered while UI sounds play (false = never)
+-- Window:SetBeatSource(someSound)   -- make the beat / visualizer follow a Sound you play yourself
+API:AddButtonRow({Buttons = {
+    {Title = "Open visualizer", Callback = function() Window:OpenVisualizer() end},
+    {Title = "Close visualizer", Callback = function() Window:CloseVisualizer() end},
+    {Title = "Toggle", Callback = function() Window:ToggleVisualizer() end},
+}})
+API:AddButtonRow({Buttons = {
+    {Title = "Viz: sensitive", Callback = function() Window:SetVisualizer({Sensitivity = 2, AutoDetect = true, Quality = "auto"}) end},
+    {Title = "Viz: low quality", Callback = function() Window:SetVisualizer({Quality = "low"}) end},
+    {Title = "Music library", Callback = function() Window:ToggleMusicLibrary() end},
+}})
+API:AddButtonRow({Buttons = {
+    {Title = "Test sounds", Callback = function() print(GGDM:TestSounds(true)) end},       -- plays / checks every UI sound
+    {Title = "Custom click", Callback = function() GGDM:SetSound("Click", {Id = 9120146349, Volume = 1}) end},
+    {Title = "Silence hover", Callback = function() GGDM:SetSound("Hover", {Id = false}) end},
+}})
+-- sound names: Focus Hover Tick Click Toggle Switch Scroll Type Tab Pop Pop2 Ding Open Minimize Destroy Notify Error DialogOpen DialogClose
+print("sound id:", GGDM.NormalizeSoundId("https://www.roblox.com/library/9120146349/x"))
+-- GGDM.ResolveAudio("https://raw.githubusercontent.com/you/repo/main/song.mp3", function(soundId, assetId) ... end)   -- raw link -> playable id
+-- GGDM.AudioCachePath(link) / GGDM.ForgetAudio(link)       -- where a downloaded song is stored / delete it
+
+-- ---- themes, fonts, colours, notifications ----
+API:AddSection("Themes & look")
+GGDM:AddTheme({Name = "Fire", Accent = Color3.fromRGB(255, 90, 40)})        -- appears in GGDM.ThemeOrder (and in the Theme dropdown after a rebuild)
+GGDM:OnThemeChange(function(name) print("theme is now", name) end)
+API:AddButtonRow({Buttons = {
+    {Title = "Theme: Fire", Callback = function() Window:SetTheme("Fire") end},
+    {Title = "Theme: Ocean", Callback = function() Window:SetTheme("Ocean") end},
+    {Title = "Print theme", Callback = function() print(GGDM:GetCurrentTheme(), Window:GetTheme(), GGDM:GetTransparency()) end},
+}})
+API:AddButton({Title = "Notifications: top / bottom", Callback = function() GGDM:SetNotificationLower(math.random() > 0.5) end})
+-- GGDM:SetFont(Enum.Font.Gotham, Enum.Font.GothamBold)    -- body font, title font
+do   -- gradient helper: GGDM.Gradient({[0] = {Color = ..., Transparency = ...}, [100] = {...}}, {Rotation = 45, Parent = frame})
+    local f = Instance.new("Frame")
+    local g = GGDM.Gradient({[0] = {Color = Color3.fromRGB(139, 92, 246)}, [100] = {Color = Color3.fromRGB(255, 90, 40)}}, {Rotation = 45, Parent = f})
+end
+-- syntax highlighting as rich text (the code box uses this): returns a string for a TextLabel with RichText = true
+print(#GGDM.Highlight('local x = 1 -- hi'), "chars of highlighted code")
+
+-- ---- icons: "pack:name" or a bare name (uses GGDM.IconsType) ----
+GGDM.AddIcons("mine", {home = 107739421502217, star = "rbxassetid://78134819718605"})   -- your own icon pack
+-- GGDM.SetIconsType("mine")                  -- bare names now come from your pack ("lucide" is the default)
+-- GGDM.LoadIconPack("lucide", function(ok) end)
+local img, off, size = GGDM.GetIcon("mine:home")   -- synchronous (nil if the pack is not loaded)
+API:AddLabel("Icon pack 'mine' ready: " .. tostring(img ~= nil))
+-- GGDM.ResolveIcon("lucide:bell", function(image, rectOffset, rectSize) ... end)
+-- GGDM.ResolveImage("https://.../pic.png", function(assetId) ... end)    -- raw link -> rbxasset (writefile + getcustomasset)
+
+-- ---- languages ----
+API:AddSection("Languages")
+Window:AddTranslation("th", {["Left"] = "ซ้าย", ["Right"] = "ขวา", ["Rename tab"] = "เปลี่ยนชื่อแท็บ"})   -- extra texts for a language
+GGDM:AddLocale("xx", {["Left"] = "<-"}, "My language")                                                    -- a whole new language
+-- GGDM:Localization({Enabled = true, Prefix = "loc:", DefaultLanguage = "en", Translations = {th = {hello = "สวัสดี"}}})   -- WindUI style keys ("loc:hello")
+print("detected language:", GGDM.DetectLanguage())
+
+-- ---- key system: every function of the VIP key object made above ----
+API:AddSection("Key system functions")
+VIP:OnUnlock(function() Window:Notify({Title = "VIP", Content = "VIP key accepted", Type = "Success"}) end)
+API:AddButtonRow({Buttons = {
+    {Title = "Ask for key", Callback = function() VIP:Prompt(Window, {OnSuccess = function() print("unlocked") end}) end},
+    {Title = "Status", Callback = function() print("unlocked:", VIP:IsUnlocked(), "saved key:", VIP:HasSavedKey(), "has link:", VIP:HasLink()) end},
+    {Title = "Forget key", Callback = function() VIP:ForgetKey() end},
+}})
+-- VIP:Guard(toggleA, buttonB)                 -- lock several elements with the same key at once
+-- VIP:LoadSaved()                              -- unlock silently with the key saved on this device
+
 -- load the "default" config automatically if it exists (silent when missing)
 Window:LoadConfig("default", true)
 Window:Notify({Title = "GGDM", Content = "Loaded successfully", Type = "Success", Duration = 5})
