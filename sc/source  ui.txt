@@ -5174,7 +5174,7 @@ do
         local sheets, curSheet, sheetRows = {}, nil, {}
         local streamWindow, streamLoad, streamFailed
         local bufSheet, resumeSnd, wantIdx
-        local swapId = 0
+        local swapId, syncT = 0, 0
         local function Total() return data.n or #data.frames end
         local function IdxAt(t)
             local c = data._cum
@@ -5368,12 +5368,14 @@ do
             -- using it directly makes the picture hold and then jump.)
             if dt > 0.1 then dt = 0.1 end
             v.Time = v.Time + dt * v.Speed
-            if snd and sndReady and snd.IsPlaying then
-                local okp, tp = pcall(function() return snd.TimePosition end)
-                if okp and tp then
+            syncT = syncT + dt
+            if syncT >= 0.1 and snd and sndReady then                                   -- look at the sound 10x per second, not every frame
+                syncT = 0
+                local okp, tp, pl = pcall(function() return snd.TimePosition, snd.IsPlaying end)
+                if okp and pl then
                     local drift = tp - v.Time
-                    if math.abs(drift) > 0.3 then v.Time = tp                                   -- far off (seek, buffering): jump
-                    else v.Time = v.Time + drift * math.min(1, dt * 3) end                      -- close: slide gently, never a visible jump
+                    if math.abs(drift) > 0.3 then v.Time = tp                           -- far off (seek, buffering): jump
+                    else v.Time = v.Time + drift * 0.3 end                              -- close: small nudge, never a visible jump
                 end
             end
             if v.Time >= dur - 0.001 then
@@ -5989,15 +5991,26 @@ do
             Ctl.MouseEnter:Connect(function() hoverCtl = true end)
             Ctl.MouseLeave:Connect(function() hoverCtl = false end)
 
-            conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+            -- only touch a GUI property when its value really changed: text re-layout every frame is what made playback hitch on phones
+            local lastMark, lastF, lastTxt, uiT = nil, -1, "", 0
+            conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
                 if not Card.Parent and not api.Fullscreen then return end
                 local d = vid:GetDuration()
-                Mark()
-                if d > 0 and not dragging then
-                    local f = math.clamp(vid.Time / d, 0, 1)
-                    Fill.Size = UDim2.fromScale(f, 1); Knob.Position = UDim2.fromScale(f, 0.5)
+                local pl = vid.Playing
+                if lastMark ~= pl then lastMark = pl; Mark() end
+                uiT = uiT + (dt or 0)
+                if (shown or not pl or dragging) and uiT >= 0.05 then          -- the bar is invisible while it is hidden: no need to animate it, 20 updates/s is enough
+                    uiT = 0
+                    if d > 0 and not dragging then
+                        local f = math.clamp(vid.Time / d, 0, 1)
+                        if math.abs(f - lastF) > 0.0004 then
+                            lastF = f
+                            Fill.Size = UDim2.fromScale(f, 1); Knob.Position = UDim2.fromScale(f, 0.5)
+                        end
+                    end
+                    local txt = Fmt(vid.Time) .. " / " .. Fmt(d)
+                    if txt ~= lastTxt then lastTxt = txt; TimeL.Text = txt end
                 end
-                TimeL.Text = Fmt(vid.Time) .. " / " .. Fmt(d)
                 local want = ctlOn and ((not vid.Playing) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6))
                 if want ~= shown then
                     shown = want
