@@ -5767,6 +5767,7 @@ do
             Card.Position = UDim2.new(0.5, 0, 0, 0)
             Card.Size = UDim2.fromOffset(math.floor(w + 0.5), math.floor(h + 0.5))
         end
+        function api:SetMaxHeight(h) maxH = math.max(60, tonumber(h) or 460); if aspect then ShapeCard() end end
         -- square corners: a Frame only clips its children to a rectangle, so with a rounded card the picture's corners would
         -- poke out past the rounded outline (the little patch of picture seen at the corner in the normal, non-fullscreen view)
         for _, c in ipairs(Card:GetChildren()) do if c:IsA("UICorner") then c.CornerRadius = UDim.new(0, 0) end end
@@ -5823,6 +5824,7 @@ do
         -- big centre play mark (fades in when paused)
         local Big = Create("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(60, 60),
             BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0, GroupTransparency = 1, ZIndex = 95, Parent = Stage}, {Round()})
+        local uiS = 1                                           -- size of the control bar / pop-ups / centre mark relative to their design size (follows the picture)
         local BigScale = Create("UIScale", {Scale = 0.8, Parent = Big})
         local bigPlay = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 96, Parent = Big})
         local bp = PolyTri(bigPlay, 20, 24, W1, false, 96); bp.Position = UDim2.fromOffset(24, 18)
@@ -5830,8 +5832,8 @@ do
         Bar(bigPause, 20, 18, 7, 24, W1, 96); Bar(bigPause, 33, 18, 7, 24, W1, 96)
         local function Flash(playing)              -- the YouTube "pop" when you press play / pause
             bigPlay.Visible = not playing; bigPause.Visible = playing
-            Big.GroupTransparency = 0; BigScale.Scale = 0.8
-            Tween(BigScale, 0.45, {Scale = 1.35}, QUINT)
+            Big.GroupTransparency = 0; BigScale.Scale = 0.8 * uiS
+            Tween(BigScale, 0.45, {Scale = 1.35 * uiS}, QUINT)
             Tween(Big, 0.45, {GroupTransparency = 1}, QUINT)
         end
 
@@ -5839,6 +5841,7 @@ do
             local Ctl = Create("CanvasGroup", {Name = "Controls", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 64),
                 BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 0, ZIndex = 100, Visible = ctlOn, Parent = Stage})
             api._ctl = Ctl
+            local CtlScale = Create("UIScale", {Scale = 1, Parent = Ctl})
             local Shade = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 100, Parent = Ctl})
             Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.25)}), Parent = Shade})
             local RED = Color3.fromRGB(255, 48, 64)
@@ -5922,7 +5925,7 @@ do
                 local P = Create("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(w, h), BackgroundColor3 = Color3.fromRGB(22, 22, 30),
                     BackgroundTransparency = 0.04, BorderSizePixel = 0, GroupTransparency = 1, Visible = false, Active = true, ZIndex = 130, Parent = Stage}, {Corner(10)})
                 P:SetAttribute("GGDM_NoTheme", true)
-                local pop = {P = P, sc = Create("UIScale", {Scale = 0.85, Parent = P}), open = false, btn = btn}
+                local pop = {P = P, sc = Create("UIScale", {Scale = 0.85 * uiS, Parent = P}), open = false, btn = btn}
                 pops[#pops + 1] = pop
                 return pop
             end
@@ -5932,16 +5935,16 @@ do
                 if on then
                     local sw = Stage.AbsoluteSize.X
                     local cx = pop.btn.AbsolutePosition.X + pop.btn.AbsoluteSize.X / 2 - Stage.AbsolutePosition.X
-                    local half = pop.P.Size.X.Offset / 2
+                    local half = pop.P.Size.X.Offset * uiS / 2
                     if sw > half * 2 + 12 then cx = math.clamp(cx, half + 6, sw - half - 6) end
                     pop.P.Position = UDim2.fromOffset(cx, pop.btn.AbsolutePosition.Y - Stage.AbsolutePosition.Y - 6)
                     pop.P.Visible = true
                     Tween(pop.P, 0.18, {GroupTransparency = 0}, QUINT)
-                    Tween(pop.sc, 0.3, {Scale = 1}, BACK)
+                    Tween(pop.sc, 0.3, {Scale = uiS}, BACK)
                     if pop.onOpen then pop.onOpen() end
                 else
                     Tween(pop.P, 0.14, {GroupTransparency = 1}, QUINT)
-                    Tween(pop.sc, 0.14, {Scale = 0.88}, QUINT)
+                    Tween(pop.sc, 0.14, {Scale = 0.88 * uiS}, QUINT)
                     task.delay(0.16, function() if not pop.open then pop.P.Visible = false end end)
                 end
             end
@@ -5991,7 +5994,7 @@ do
             end
 
             local function Layout2()            -- narrow cards: drop the small buttons instead of drawing them over the time label
-                local w = Row.AbsoluteSize.X
+                local w = Row.AbsoluteSize.X / math.max(uiS, 0.1)          -- in design pixels
                 if w <= 0 then return end
                 local free = w - 36 - (76 + 98)
                 SpB.Visible = free >= 46
@@ -6001,6 +6004,24 @@ do
             end
             api._layout = Layout2
             conns[#conns + 1] = Row:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout2)
+            -- every size: the bar, the pop-ups and the centre mark scale with the picture (small cards get a small bar that no longer covers the
+            -- picture or overflows, big cards and fullscreen get a bigger one)
+            local function Adapt()
+                local sw, sh = Stage.AbsoluteSize.X, Stage.AbsoluteSize.Y
+                if sw <= 0 or sh <= 0 then return end
+                local sc = math.min(sw / 440, sh / 230)
+                sc = math.clamp(math.floor(sc * 20 + 0.5) / 20, 0.65, 1.6)
+                if sc == uiS then return end
+                uiS = sc
+                CtlScale.Scale = sc
+                Ctl.Size = UDim2.new(1 / sc, 0, 0, 64)
+                for _, pp in ipairs(pops) do pp.sc.Scale = pp.open and sc or 0.85 * sc end
+                if Big.GroupTransparency >= 0.99 then BigScale.Scale = 0.8 * sc end
+                Layout2()
+            end
+            api._adapt = Adapt
+            conns[#conns + 1] = Stage:GetPropertyChangedSignal("AbsoluteSize"):Connect(Adapt)
+            task.defer(Adapt)
 
             -- behaviour ----------------------------------------------------------
             local function Mark()
@@ -6157,7 +6178,7 @@ do
                 if not vid.Playing and Big.GroupTransparency >= 0.99 and vid.Ready and d > 0 and vid.Idx and vid.Idx <= 1 and vid.Time <= 0.01 then
                     -- first frame, never played: leave the big play mark visible like YouTube
                     bigPlay.Visible = true; bigPause.Visible = false
-                    Big.GroupTransparency = 0.05; BigScale.Scale = 1
+                    Big.GroupTransparency = 0.05; BigScale.Scale = uiS
                 end
             end)
             SetVolIcon(true); SpeedLook(); LoopLook(); Mark(); Layout2(); FitLook()
@@ -9062,6 +9083,8 @@ function Win:VideoDialog(cfg)
     cfg = cfg or {}
     local W0 = math.clamp(tonumber(cfg.Width) or 480, 240, 900)
     local BAR = 38
+    local function Root() local r = self.TopRoot and self.TopRoot.AbsoluteSize or Vector2.new(0, 0); return r.X, r.Y end
+    do local rx = Root(); if rx > 0 then W0 = math.max(200, math.min(W0, rx - 16)) end end        -- never wider than the screen
     Sfx("DialogOpen")
     local modal = cfg.Modal == true
     local Parent = self.TopRoot
@@ -9099,6 +9122,7 @@ function Win:VideoDialog(cfg)
     vc.Title, vc._bare, vc.Width, vc.Modal, vc.Position, vc.OnClose = nil, true, nil, nil, nil, nil
     if vc.Aspect == nil and vc.Ratio == nil and vc.Shape == nil and vc.AspectRatio == nil and not vc.AspectW then vc.Aspect = "16:9" end
     if vc.MaxHeight == nil then vc.MaxHeight = 700 end
+    do local _, ry = Root(); if ry > 0 then vc.MaxHeight = math.max(80, math.min(vc.MaxHeight, ry - BAR - 24)) end end        -- nor taller than the screen
     if vc.Autoplay == nil then vc.Autoplay = true end
     local api = GGDM._RawAddVideo(cont, vc)
     local d = {Frame = Wrap, Video = api.Video, Closed = false, Player = api}
@@ -9109,6 +9133,21 @@ function Win:VideoDialog(cfg)
     local fitConn = Body:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit)
     task.defer(Fit)
     local function Front() GGDM._DlgZ = GGDM._DlgZ + 1; Wrap.ZIndex = GGDM._DlgZ end
+    -- keep the window inside the screen (phone rotated, window resized, SetWidth ...): width and picture height are limited to the screen
+    local function Constrain()
+        local rx, ry = Root()
+        if rx <= 0 or ry <= 0 then return end
+        local nw = math.clamp(Wrap.Size.X.Offset, math.min(240, rx - 16), math.max(200, rx - 16))
+        if nw ~= Wrap.Size.X.Offset then Wrap.Size = UDim2.fromOffset(nw, Wrap.Size.Y.Offset) end
+        pcall(function() api:SetMaxHeight(math.max(80, math.min(cfg.MaxHeight or 700, ry - BAR - 24))) end)
+        if Wrap.AnchorPoint.X == 0 then
+            local sc = math.max(Scale.Scale, 0.01)
+            local x = math.clamp(Wrap.Position.X.Offset, 0, math.max(0, rx - Wrap.AbsoluteSize.X))
+            local y = math.clamp(Wrap.Position.Y.Offset, 0, math.max(0, ry - Wrap.AbsoluteSize.Y))
+            if x ~= Wrap.Position.X.Offset or y ~= Wrap.Position.Y.Offset then Wrap.Position = UDim2.fromOffset(x, y) end
+        end
+    end
+    local rootConn = self.TopRoot and self.TopRoot:GetPropertyChangedSignal("AbsoluteSize"):Connect(Constrain)
     Wrap.InputBegan:Connect(function(i) if i.UserInputType == MB1 or i.UserInputType == TOUCH then Front() end end)
 
     -- after the pop-in the window is anchored by its top-left corner, so moving / resizing never shifts it around
@@ -9121,7 +9160,8 @@ function Win:VideoDialog(cfg)
         Wrap.AnchorPoint = Vector2.new(0, 0)
         Wrap.Position = UDim2.fromOffset(tl.X - base.X, tl.Y - base.Y)
     end
-    task.delay(0.4, Anchor)
+    task.delay(0.4, function() Anchor(); Constrain() end)
+    task.defer(Constrain)
     -- move: drag the title bar (kept inside the screen)
     if cfg.Draggable ~= false then
         local grab, startTL
@@ -9147,6 +9187,7 @@ function Win:VideoDialog(cfg)
             local root = Parent.AbsoluteSize
             local nw = math.clamp(w0 + (pos.X - g0.X) / math.max(Scale.Scale, 0.01), 260, math.max(260, math.min(1100, root.X - 20)))
             Wrap.Size = UDim2.fromOffset(nw, Wrap.Size.Y.Offset)
+            Constrain()
         end, function() g0 = nil end, function() g0 = nil end)
     end
 
@@ -9157,6 +9198,7 @@ function Win:VideoDialog(cfg)
         pcall(function() api:SetFullscreen(false) end)
         pcall(function() api:Pause() end)
         if fitConn then fitConn:Disconnect() end
+        if rootConn then rootConn:Disconnect() end
         Tween(Scale, 0.22, {Scale = 0.85}, QUINT, IN)
         Tween(Shadow, 0.2, {BackgroundTransparency = 1})
         if Overlay then Tween(Overlay, 0.22, {BackgroundTransparency = 1}) end
@@ -9174,7 +9216,7 @@ function Win:VideoDialog(cfg)
         d[m] = function(_, ...) if api[m] then return api[m](api, ...) end end
     end
     function d:SetTitle(t) TitleL.Text = tostring(t or "") end
-    function d:SetWidth(w) Wrap.Size = UDim2.fromOffset(math.clamp(tonumber(w) or W0, 240, 1100), Wrap.Size.Y.Offset) end
+    function d:SetWidth(w) Wrap.Size = UDim2.fromOffset(math.clamp(tonumber(w) or W0, 240, 1100), Wrap.Size.Y.Offset); Constrain() end
     Tween(Scale, 0.35, {Scale = 1}, BACK)
     return d
 end
