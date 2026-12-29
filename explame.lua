@@ -324,6 +324,25 @@ WT:AddParagraph({
     Title = "How To Use / Tools",
     Content = "Go To https://ggdmcv.vercel.app/",
 })
+WT:AddButton({
+    Title = "Enter Website", Description = "Cick To Enter / Copy",
+    Tooltip = "Enter",
+    Callback = function()
+        Window:Dialog({
+            Title = "Confirm",
+            Content = "Do you want to continue?",
+            Buttons = {
+                {Title = "Cancel"},
+                {Title = "Confirm", Primary = true, Callback = function()
+                    Window:Notify({Title = "Success", Content = "Confirmed", Type = "Success"})
+                    wait(1.2)
+                    GGDM.OpenLink("https://ggdmcv.vercel.app")
+                end},
+            },
+        })
+    end,
+})
+
 -- inside a GGDM window (tab = Window:Tab{...}); GGDM.Gif.New takes the same fields for any Frame
 -- inside a GGDM window (tab = Window:Tab{...}); GGDM.Video.New takes the same fields for any Frame
 WT:AddVideo({
