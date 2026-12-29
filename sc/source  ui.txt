@@ -5101,7 +5101,7 @@ do
 
     function VID.New(cfg)
         cfg = cfg or {}
-        local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8, Speed = cfg.Speed or 1}
+        local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8, Speed = cfg.Speed or 1, Smooth = (cfg.Smooth ~= false)}
         local Screen = Create("Frame", {Name = "GGDM_Video", BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
             ClipsDescendants = true, Size = cfg.Size or UDim2.fromScale(1, 1), Position = cfg.Position, AnchorPoint = cfg.AnchorPoint,
             LayoutOrder = cfg.LayoutOrder or 0, ZIndex = cfg.ZIndex or 1, Parent = cfg.Parent}, {Corner(cfg.Corner or 8)})
@@ -5185,6 +5185,33 @@ do
             end
             return math.floor(t * data.fps) + 1
         end
+        -- smooth motion: a second label shows the NEXT frame and fades in over the time the current one is on screen,
+        -- so a 10 fps clip no longer looks like it jumps from picture to picture
+        local ghost
+        local function Geo(l, si, k)
+            local g = tonumber(data.pad) or 0
+            local c = g > 0 and 0 or 1.5
+            local vw, vh = data.w - 2 * c, data.h - 2 * c
+            local sw, sh = data.w + 2 * g, data.h + 2 * g
+            local kc, kr = k % data.cols, k // data.cols
+            l.Size = UDim2.fromScale(data.cols * sw / vw, (sheetRows[si] or 1) * sh / vh)
+            l.Position = UDim2.fromScale(-(kc * sw + g + c) / vw, -(kr * sh + g + c) / vh)
+        end
+        local function GhostOff() if ghost then ghost.ImageTransparency = 1 end end
+        local function GhostAt(n, frac)
+            if data.mode ~= "sheet" or v.Smooth == false then return GhostOff() end
+            if n >= data.n or frac < 0.02 then return GhostOff() end
+            local si2 = n // data.per + 1
+            local lab2 = sheets[si2]
+            if not lab2 then return GhostOff() end
+            if not ghost then
+                ghost = Create("ImageLabel", {Name = "Ghost", BackgroundTransparency = 1, BorderSizePixel = 0, ScaleType = Enum.ScaleType.Stretch,
+                    ImageTransparency = 1, Active = false, ZIndex = 3, Parent = Screen})
+            end
+            if ghost.Image ~= lab2.Image then ghost.Image = lab2.Image end
+            Geo(ghost, si2, n % data.per)
+            ghost.ImageTransparency = 1 - math.min(frac, 1) * 0.92
+        end
         local function GoSheet(n)
             n = math.clamp(n, 1, data.n)
             local si = (n - 1) // data.per + 1
@@ -5248,17 +5275,7 @@ do
                     if Msg.Visible and not bufSheet and v.Ready then Msg.Visible = false end
                 end)
             end
-            -- the cell is shown 1.5 texels larger on every side than the window, so the neighbouring frames' edge pixels that the filter
-            -- bleeds in at the borders (the thin lines on the top / left of a frame) fall outside and get clipped
-            -- sheets made by the converter carry a `pad` gutter (edge pixels repeated around every cell) so nothing from the neighbouring
-            -- frames can bleed in; older sheets have none, so the outer 1.5 texels of the cell are cropped instead
-            local g = tonumber(data.pad) or 0
-            local c = g > 0 and 0 or 1.5
-            local vw, vh = data.w - 2 * c, data.h - 2 * c                    -- texels that fill the screen
-            local sw, sh = data.w + 2 * g, data.h + 2 * g                     -- one cell incl. gutter
-            local kc, kr = k % data.cols, k // data.cols
-            lab.Size = UDim2.fromScale(data.cols * sw / vw, (sheetRows[si] or 1) * sh / vh)
-            lab.Position = UDim2.fromScale(-(kc * sw + g + c) / vw, -(kr * sh + g + c) / vh)
+            Geo(lab, si, k)
             v.Idx = n
         end
         local function GoTo(n)                                   -- show frame n (1-based), replaying from a keyframe when needed
@@ -5285,6 +5302,7 @@ do
             t = math.clamp(t or 0, 0, math.max(self:GetDuration() - 0.001, 0))
             self.Time = t
             GoTo(IdxAt(t))
+            GhostOff()
             if not silent and snd and sndReady then pcall(function() snd.TimePosition = t end) end
         end
         function v:SetSpeed(x)
@@ -5301,12 +5319,14 @@ do
         function v:Pause()
             if not self.Playing then return end
             self.Playing = false
+            GhostOff()
             if snd then pcall(function() snd:Pause() end) end
             if cfg.OnState then task.spawn(pcall, cfg.OnState, false) end
         end
         function v:Stop() self:Pause(); if data then self:Seek(0) end end
         function v:Toggle() if self.Playing then self:Pause() else self:Play() end end
         function v:IsPlaying() return self.Playing end
+        function v:SetSmooth(b) self.Smooth = b and true or false; if not self.Smooth then GhostOff() end end
         function v:SetLoop(b) self.Loop = b and true or false end
         function v:SetVolume(x) self.Volume = math.clamp(tonumber(x) or 0.8, 0, 1); Sync() end
         function v:GetData() return data end
@@ -5364,6 +5384,12 @@ do
             end
             local n = IdxAt(v.Time)
             if n ~= v.Idx then GoTo(n) end
+            if data.mode == "sheet" and v.Smooth ~= false and not bufSheet then
+                local c = data._cum
+                local t0 = c and (n > 1 and c[n - 1] or 0) or (n - 1) / data.fps
+                local t1 = c and c[n] or n / data.fps
+                GhostAt(n, t1 > t0 and (v.Time - t0) / (t1 - t0) or 0)
+            end
         end)
 
         -- no json needed: give the raw image link(s) and the numbers straight in the call
@@ -5617,7 +5643,7 @@ do
         vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
             Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
-            PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Fit = cfg.Fit, fit = cfg.fit,
+            PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Smooth = cfg.Smooth, Fit = cfg.Fit, fit = cfg.fit,
             Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
             OnReady = function(...) if aspect == "auto" then task.defer(ShapeCard) end if cfg.OnReady then return cfg.OnReady(...) end end, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
                 if cfg.OnState then cfg.OnState(p) end
