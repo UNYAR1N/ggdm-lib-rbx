@@ -5225,13 +5225,16 @@ do
                 local myId = swapId
                 lab.ZIndex = 2; lab.Visible = true; lab.ImageTransparency = 0
                 curSheet = lab
+                for i2, l2 in pairs(sheets) do
+                    if l2 ~= lab and l2 ~= old then l2.ImageTransparency = 1; l2.Visible = (i2 == si + 1) end
+                end
                 if old and old ~= lab then
                     old.ZIndex = 1
                     task.spawn(function()
                         local t = 0
                         while not destroyed and swapId == myId and lab.Parent and not lab.IsLoaded and t < 1 do t = t + 0.05; task.wait(0.05) end
                         task.wait(0.05)
-                        if old.Parent and curSheet ~= old then old.ImageTransparency = 1 end
+                        if old.Parent and curSheet ~= old then old.ImageTransparency = 1; old.Visible = false end
                     end)
                 end
                 -- a sheet that never turns "loaded" (too big for the device) would leave a black screen: say so
@@ -5333,7 +5336,18 @@ do
             if bufSheet then return end                         -- waiting for a sheet: the clock stands still
             local total = Total()
             local dur = data._dur
-            if snd and sndReady and snd.IsPlaying then v.Time = snd.TimePosition else v.Time = v.Time + dt * v.Speed end
+            -- the picture runs on its own smooth clock; the sound only steers it. (Sound.TimePosition moves in coarse, jittery steps,
+            -- using it directly makes the picture hold and then jump.)
+            if dt > 0.1 then dt = 0.1 end
+            v.Time = v.Time + dt * v.Speed
+            if snd and sndReady and snd.IsPlaying then
+                local okp, tp = pcall(function() return snd.TimePosition end)
+                if okp and tp then
+                    local drift = tp - v.Time
+                    if math.abs(drift) > 0.3 then v.Time = tp                                   -- far off (seek, buffering): jump
+                    else v.Time = v.Time + drift * math.min(1, dt * 3) end                      -- close: slide gently, never a visible jump
+                end
+            end
             if v.Time >= dur - 0.001 then
                 if v.Loop then
                     v.Time = 0
