@@ -391,6 +391,17 @@ GGDM.SfxGain, GGDM.DuckAmount = 1.6, 0.55
 -- fades out and UI sounds are held back.  GGDM.VideoFocus = false turns it off.   GGDM._SfxDuringVideo = true keeps UI sounds.
 GGDM.VideoFocus, GGDM.VideoFocusArea = true, 0.3
 local VidFocus, VidFocusN = {}, 0
+-- videos that are playing and really on screen: the decorative backdrop (stars, bars, glow) is slowed down meanwhile, the game gets the frames
+local VidAct, VidActN = {}, 0
+function GGDM._SetVideoActive(key, on, full)
+    local cur = VidAct[key]
+    local want = on and (full and 2 or 1) or nil
+    if cur == want then return end
+    VidAct[key] = want
+    local n, f = 0, false
+    for _, m in pairs(VidAct) do n = n + 1; if m == 2 then f = true end end
+    GGDM._VidActiveN, GGDM._VidFull = n, f
+end
 function GGDM._SetVideoFocus(key, on)
     on = on and true or false
     if (VidFocus[key] or false) == on then return end
@@ -1071,7 +1082,7 @@ function Win:_Conn(signal, fn)
     table.insert(self.Connections, c)
     return c
 end
-function Win:_Step(fn) table.insert(self.Steppers, fn) end
+function Win:_Step(fn, decor) table.insert(self.Steppers, fn); if decor and self.DecorSteps then self.DecorSteps[fn] = true end end
 
 -- hOnly (touch only): on a scrolling page the drag starts only after the finger moves sideways; a vertical swipe is left to the
 -- page scroll, so brushing a slider while scrolling no longer moves it
@@ -1192,6 +1203,7 @@ function GGDM:CreateWindow(cfg)
     self.Opened, self.Destroyed = false, false
     self:_LoadViz()
     self.Tabs, self.Connections, self.Steppers, self.Scaled = {}, {}, {}, {}
+    self.DecorSteps = {}
     self.AllTabs, self.AllElements, self.TabCbs = {}, {}, {}
     if GGDM._ConfigInit then GGDM._ConfigInit(self) end
     self.OnOpenCbs, self.OnCloseCbs, self.OnDestroyCbs = {}, {}, {}
@@ -1480,7 +1492,7 @@ function GGDM:CreateWindow(cfg)
                 hist[head] = v
             end
             if n == 8 then acc = 0 end
-        end)
+        end, true)
     end
     local VisBars = {}
     for i = 1, 20 do
@@ -1911,16 +1923,30 @@ function GGDM:CreateWindow(cfg)
             c.Desc.TextColor3 = Theme.SubText:Lerp(CARD_SUB, sel)
             c.Index.TextTransparency = 0.82 - sel * 0.35
         end
-    end)
+    end, true)
 
+    local frameN, decorDt = 0, 0
     self:_Conn(RunService.RenderStepped, function(dt)
+        frameN = frameN + 1
+        decorDt = decorDt + dt
+        -- while a video is playing on screen the decorative steppers run every 3rd frame (with the time they missed, so the motion keeps its
+        -- speed); under a fullscreen video they do not run at all
+        local act = GGDM._VidActiveN or 0
+        local runDecor = act == 0 or (frameN % 3 == 0 and not GGDM._VidFull)
+        local decor = self.DecorSteps
         for _, fn in ipairs(self.Steppers) do
-            local ok, err = pcall(fn, dt)             -- one failing stepper must never freeze the rest of the UI
+            local ok, err
+            if decor[fn] then
+                if runDecor then ok, err = pcall(fn, decorDt) else ok = true end
+            else
+                ok, err = pcall(fn, dt)             -- one failing stepper must never freeze the rest of the UI
+            end
             if not ok then
                 self._stepErr = self._stepErr or {}
                 if not self._stepErr[fn] then self._stepErr[fn] = true; warn("[GGDM] stepper error: " .. tostring(err)) end
             end
         end
+        if runDecor then decorDt = 0 end
     end)
 
     --================ Loader (preload assets before opening the UI) ================--
@@ -2159,7 +2185,7 @@ function Win:_BuildStardust(count)
             shootIn = rng:NextNumber(1.2, 3.2)
             if fade > 0.5 then self:_ShootingStar(rng) end
         end
-    end)
+    end, true)
 end
 
 function Win:_ShootingStar(rng)
@@ -4359,7 +4385,7 @@ function Win:Destroy(instant)
 
     local function Final()
         for _, c in ipairs(self.Connections) do pcall(function() c:Disconnect() end) end
-        self.Connections, self.Steppers = {}, {}
+        self.Connections, self.Steppers, self.DecorSteps = {}, {}, {}
         GGDM._DragLock = nil
         if self.Blur then pcall(function() self.Blur:Destroy() end) end
         if self.CC then pcall(function() self.CC:Destroy() end) end
@@ -4776,7 +4802,11 @@ function Container:AddGroup(cfg)
         Outer.Size = UDim2.new(1, 0, 0, headH + h)
     end
     Apply(collapsed and 0 or 0)
-    self.Window:_Step(function()
+    local pollT = 0
+    self.Window:_Step(function(dt)
+        pollT = pollT + (dt or 0)
+        if pollT < 0.1 then return end                                  -- 10 checks a second are plenty for a height that changes with content
+        pollT = 0
         if animTok == 0 and not collapsed then
             local h = math.floor(Body.AbsoluteSize.Y + 0.5)
             if h ~= curH then Apply(h) end
@@ -6149,6 +6179,10 @@ do
                 on = api.Fullscreen or OnScreen() >= (GGDM.VideoFocusArea or 0.3)       -- fullscreen: the music always fades out completely
             end
             GGDM._SetVideoFocus(api, on)
+            -- a playing picture on screen (with or without sound): the backdrop is slowed down
+            local act = false
+            if vid.Playing or api.Fullscreen then act = api.Fullscreen or OnScreen() >= 0.3 end
+            GGDM._SetVideoActive(api, act, api.Fullscreen)
         end)
 
         -- fullscreen: the whole stage moves onto a black layer over the window
@@ -6190,6 +6224,7 @@ do
         function api:Destroy()
             for _, c in ipairs(conns) do c:Disconnect() end
             GGDM._SetVideoFocus(api, false)
+            GGDM._SetVideoActive(api, false)
             if conns_shape then conns_shape:Disconnect() end
             if fullFrame then fullFrame:Destroy() end
             vid:Destroy()
