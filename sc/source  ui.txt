@@ -4953,9 +4953,37 @@ function Container:AddParagraph(cfg)
     return api
 end
 
+-- GGDM.OpenLink(url): opens a web page in the phone / PC browser. Tries, in order: an executor "open url" function, the game's own
+-- browser call (GuiService:OpenBrowserWindow), and when nothing works copies the link and says so. Returns true when a browser was asked to open.
+function GGDM.OpenLink(url, win)
+    url = tostring(url or "")
+    if url == "" then return false end
+    if not url:match("^%a[%w+.-]*://") then url = "https://" .. url end
+    for _, name in ipairs({"openurl", "open_url", "OpenUrl", "openbrowser", "OpenBrowser"}) do
+        local f = rawget(_G, name) or (getgenv and getgenv()[name])
+        if typeof(f) == "function" and pcall(f, url) then return true end
+    end
+    if typeof(syn) == "table" and typeof(syn.open_url) == "function" and pcall(syn.open_url, url) then return true end
+    if pcall(function() GuiService:OpenBrowserWindow(url) end) then return true end
+    local clip = (typeof(setclipboard) == "function" and setclipboard) or (typeof(toclipboard) == "function" and toclipboard)
+    local w = win or GGDM._LastWindow
+    if clip then
+        pcall(clip, url)
+        if w then pcall(function() w:Notify({Title = "Link", Content = "Could not open the browser - the link was copied, paste it into your browser", Type = "Info"}) end) end
+    elseif w then
+        pcall(function() w:Notify({Title = "Link", Content = url, Type = "Info"}) end)
+    end
+    return false
+end
+
 function Container:AddButton(cfg)
     cfg = cfg or {}
     local cb = cfg.Callback or function() end
+    local linkUrl = cfg.Link or cfg.Url or cfg.URL
+    if linkUrl then
+        local cb0 = cb
+        cb = function() GGDM.OpenLink(linkUrl, self.Window); return cb0() end             -- Link = "https://..." opens the page when pressed
+    end
     local primary = cfg.Primary == true
     local Outer = self:_Outer(cfg.Description and 60 or 48)
     local Card = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = Outer})
@@ -5002,6 +5030,14 @@ function Container:AddButton(cfg)
     return {SetTitle = function(_, v) LText(TitleL, v) end}
 end
 
+function Container:AddLinkButton(cfg)
+    cfg = cfg or {}
+    if type(cfg) == "string" then cfg = {Link = cfg} end
+    cfg.Title = cfg.Title or "Open link"
+    return self:AddButton(cfg)
+end
+Container.AddLink = Container.AddLinkButton
+
 function Container:AddButtonRow(cfg)
     cfg = cfg or {}
     local list = cfg.Buttons or cfg
@@ -5023,7 +5059,10 @@ function Container:AddButtonRow(cfg)
         Key.MouseEnter:Connect(function() Tween(fs, 0.2, {Color = Theme.AccentLight}) end)
         Key.MouseLeave:Connect(function() Tween(fs, 0.2, {Color = b.Primary and Theme.AccentLight or Theme.Stroke}) end)
         Key.InputBegan:Connect(function(inp) if IsPress(inp) then Ripple(Face, inp.Position) end end)
-        Key.MouseButton1Click:Connect(function() if b.Callback then task.spawn(pcall, b.Callback) end end)
+        Key.MouseButton1Click:Connect(function()
+            if b.Link or b.Url then local u = b.Link or b.Url; task.spawn(pcall, GGDM.OpenLink, u, self.Window) end
+            if b.Callback then task.spawn(pcall, b.Callback) end
+        end)
         self.Window:_Tooltip(Key, b.Tooltip)
     end
     self:_Track(Card, Outer, table.concat(titles, " "))
@@ -9317,6 +9356,12 @@ local function HttpReq(o)
     local ok, res = pcall(req, o)
     return ok and res or nil
 end
+-- Get Key: copy the link AND open it in the browser (GGDM.KeyOpenLink = false keeps it copy-only)
+local function ClipOpen(text)
+    text = tostring(text or "")
+    if text == "" then return end
+    if GGDM.KeyOpenLink ~= false and GGDM.OpenLink then task.spawn(pcall, GGDM.OpenLink, text) end
+end
 local function Clip(text)
     local f = (typeof(setclipboard) == "function" and setclipboard) or (typeof(toclipboard) == "function" and toclipboard)
     if f then pcall(f, tostring(text)) end
@@ -9425,7 +9470,7 @@ Services.platoboost = {Name = "Platoboost", Icon = "rbxassetid://75920162824531"
                 elseif res.StatusCode == 429 then return false, "You are being rate limited, please wait 20 seconds." end
                 return false, "Server returned an invalid status code."
             end,
-            Copy = function() local ok, l = link(); if ok then Clip(l) end end,
+            Copy = function() local ok, l = link(); if ok then Clip(l); ClipOpen(l) end end,
             GetFlag = function(name)
                 local n = nonce()
                 local res = HttpReq({Url = host .. "/public/flag/" .. tostring(service) .. "?name=" .. name .. "&nonce=" .. n, Method = "GET"})
@@ -9454,7 +9499,7 @@ Services.pandadevelopment = {Name = "Panda Development", Icon = "panda", Args = 
                 end
                 return false, "HTTP request failed: " .. tostring(res.StatusMessage)
             end,
-            Copy = function() Clip(keyLink()) end,
+            Copy = function() local l = keyLink(); Clip(l); ClipOpen(l) end,
         }
     end}
 
@@ -9473,7 +9518,7 @@ Services.luarmor = {Name = "Luarmor", Icon = "rbxassetid://130918283130165", Arg
                 elseif st.code == "KEY_INCORRECT" then return false, "Key is wrong or deleted!" end
                 return false, "Key check failed: " .. tostring(st.message) .. " Code: " .. tostring(st.code)
             end,
-            Copy = function() Clip(discord) end,
+            Copy = function() Clip(discord); ClipOpen(discord) end,
         }
     end}
 
@@ -9491,7 +9536,7 @@ Services.junkiedevelopment = {Name = "Junkie Development", Icon = "rbxassetid://
                 if J.ValidateKey({Key = key}) == "valid" then return true, "Key is valid!" end
                 return false, "Invalid key. Get one from: " .. tostring(J.GetKeyLink and J.GetKeyLink() or "")
             end,
-            Copy = function() if J and J.GetKeyLink then Clip(J.GetKeyLink()) end end,
+            Copy = function() if J and J.GetKeyLink then local l = J.GetKeyLink(); Clip(l); ClipOpen(l) end end,
         }
     end}
 
@@ -9577,7 +9622,7 @@ end
 
 function KS:Copy()
     local K = self.Cfg
-    if K.URL then Clip(K.URL) end
+    if K.URL then Clip(K.URL); ClipOpen(K.URL) end
     for _, sv in ipairs(self.Svc) do pcall(sv.Inst.Copy) end
 end
 function KS:HasLink() return (self.Cfg.URL or #(self.Cfg.API or {}) > 0) and true or false end
