@@ -5174,7 +5174,7 @@ do
         local sheets, curSheet, sheetRows = {}, nil, {}
         local streamWindow, streamLoad, streamFailed
         local bufSheet, resumeSnd, wantIdx
-        local swapId, syncT = 0, 0
+        local swapId, syncT, winSi = 0, 0, nil
         local function Total() return data.n or #data.frames end
         local function IdxAt(t)
             local c = data._cum
@@ -5217,7 +5217,7 @@ do
             local si = (n - 1) // data.per + 1
             local k = (n - 1) % data.per
             local lab = sheets[si]
-            if streamWindow then streamWindow(si) end
+            if streamWindow and winSi ~= si then winSi = si; streamWindow(si) end          -- only when the sheet changes
             if not lab then
                 -- this sheet is not here yet (long clip / slow link): hold the picture + the clock and wait for it
                 wantIdx = n
@@ -5512,7 +5512,7 @@ do
                 for i = cur + AHEAD + 1, math.min(cur + 8, N) do
                     if not pre[i] and not sheets[i] then
                         pre[i] = true
-                        task.delay((i - cur) * 0.05, function() if not destroyed then GGDM.ResolveImage(UrlOf(i), function() end) end end)
+                        task.delay((i - cur - AHEAD) * 0.7, function() if not destroyed then GGDM.ResolveImage(UrlOf(i), function() end) end end)
                     end
                 end
                 for i, lab in pairs(sheets) do
