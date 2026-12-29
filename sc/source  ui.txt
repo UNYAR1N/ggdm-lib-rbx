@@ -5107,9 +5107,11 @@ do
         end)
     end
 
+    local AllVids = setmetatable({}, {__mode = "k"})          -- every live player (for MultiPlay = false)
     function VID.New(cfg)
         cfg = cfg or {}
-        local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8, Speed = cfg.Speed or 1, Smooth = (cfg.Smooth == true)}
+        local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8, Speed = cfg.Speed or 1, Smooth = (cfg.Smooth == true), MultiPlay = cfg.MultiPlay}
+        AllVids[v] = true
         local Screen = Create("Frame", {Name = "GGDM_Video", BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
             ClipsDescendants = true, Size = cfg.Size or UDim2.fromScale(1, 1), Position = cfg.Position, AnchorPoint = cfg.AnchorPoint,
             LayoutOrder = cfg.LayoutOrder or 0, ZIndex = cfg.ZIndex or 1, Parent = cfg.Parent}, {Corner(cfg.Corner or 8)})
@@ -5184,6 +5186,7 @@ do
         local bufSheet, resumeSnd, wantIdx
         local swapId, syncT, winSi = 0, 0, nil
         local dbg
+        local function ReadSnd() return snd.TimePosition, snd.IsPlaying end
         local function Total() return data.n or #data.frames end
         local function IdxAt(t)
             local c = data._cum
@@ -5331,6 +5334,12 @@ do
             if destroyed or self.Playing then return end
             if data and self.Idx >= Total() and not self.Loop then self:Seek(0) end
             self.Playing = true
+            -- MultiPlay = false: starting this video pauses every other one (GGDM.MultiPlay is the default for all videos; true = they may play together)
+            local mp = self.MultiPlay
+            if mp == nil then mp = GGDM.MultiPlay end
+            if mp == false then
+                for o in pairs(AllVids) do if o ~= self and o.Playing and not o._destroyedFlag then pcall(o.Pause, o) end end
+            end
             if snd and sndReady then pcall(function() snd.TimePosition = self.Time; snd.PlaybackSpeed = self.Speed; snd:Play() end) end
             if cfg.OnState then task.spawn(pcall, cfg.OnState, true) end
         end
@@ -5344,6 +5353,7 @@ do
         function v:Stop() self:Pause(); if data then self:Seek(0) end end
         function v:Toggle() if self.Playing then self:Pause() else self:Play() end end
         function v:IsPlaying() return self.Playing end
+        function v:SetMultiPlay(b) self.MultiPlay = b end
         function v:SetSmooth(b) self.Smooth = b and true or false; if not self.Smooth then GhostOff() end end
         function v:SetLoop(b) self.Loop = b and true or false end
         function v:SetVolume(x) self.Volume = math.clamp(tonumber(x) or 0.8, 0, 1); Sync() end
@@ -5351,6 +5361,7 @@ do
         function v:Destroy()
             if destroyed then return end
             destroyed = true
+            AllVids[self] = nil
             self.Playing = false
             if conn then conn:Disconnect(); conn = nil end
             if layConn then layConn:Disconnect(); layConn = nil end
@@ -5408,14 +5419,12 @@ do
             -- using it directly makes the picture hold and then jump.)
             if dt > 0.1 then dt = 0.1 end
             v.Time = v.Time + dt * v.Speed
-            syncT = syncT + dt
-            if syncT >= 0.1 and snd and sndReady then                                   -- look at the sound 10x per second, not every frame
-                syncT = 0
-                local okp, tp, pl = pcall(function() return snd.TimePosition, snd.IsPlaying end)
+            if snd and sndReady then
+                local okp, tp, pl = pcall(ReadSnd)
                 if okp and pl then
                     local drift = tp - v.Time
-                    if math.abs(drift) > 0.3 then v.Time = tp                           -- far off (seek, buffering): jump
-                    else v.Time = v.Time + drift * 0.3 end                              -- close: small nudge, never a visible jump
+                    if math.abs(drift) > 0.35 then v.Time = tp                          -- far off (seek, buffering): jump
+                    else v.Time = v.Time + drift * math.min(1, dt * 2) end              -- close: slide gently every frame, never a visible jump
                 end
             end
             if v.Time >= dur - 0.001 then
@@ -5708,7 +5717,7 @@ do
         vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
             Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
-            PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Smooth = cfg.Smooth, Debug = cfg.Debug, Fit = cfg.Fit, fit = cfg.fit,
+            PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Smooth = cfg.Smooth, Debug = cfg.Debug, MultiPlay = cfg.MultiPlay, Fit = cfg.Fit, fit = cfg.fit,
             Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
             OnReady = function(...) if aspect == "auto" then task.defer(ShapeCard) end if cfg.OnReady then return cfg.OnReady(...) end end, OnEnd = cfg.OnEnd, OnError = cfg.OnError, OnState = function(p)
                 if cfg.OnState then cfg.OnState(p) end
@@ -6163,6 +6172,7 @@ do
             Poke()
             focusT = 1                                  -- re-check the music fade right now
         end
+        function api:SetMultiPlay(b) vid:SetMultiPlay(b) end
         function api:Play() vid:Play() end
         function api:Pause() vid:Pause() end
         function api:Stop() vid:Stop() end
