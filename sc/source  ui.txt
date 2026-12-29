@@ -5174,6 +5174,7 @@ do
         local sheets, curSheet, sheetRows = {}, nil, {}
         local streamWindow, streamLoad, streamFailed
         local bufSheet, resumeSnd, wantIdx
+        local swapId = 0
         local function Total() return data.n or #data.frames end
         local function IdxAt(t)
             local c = data._cum
@@ -5216,9 +5217,23 @@ do
             end
             if bufSheet == si then bufSheet = nil; Msg.Visible = false end
             if curSheet ~= lab then
-                if curSheet then curSheet.Visible = false; curSheet.ImageTransparency = 1 end
-                lab.ImageTransparency = 0; lab.Visible = true
+                -- double buffering: the old sheet stays on screen (underneath) until the new one has really been drawn,
+                -- so a sheet that is still decoding never shows as a blink; every other sheet sits invisible but "visible"
+                -- (transparency 1) so the engine keeps its texture ready
+                local old = curSheet
+                swapId = swapId + 1
+                local myId = swapId
+                lab.ZIndex = 2; lab.Visible = true; lab.ImageTransparency = 0
                 curSheet = lab
+                if old and old ~= lab then
+                    old.ZIndex = 1
+                    task.spawn(function()
+                        local t = 0
+                        while not destroyed and swapId == myId and lab.Parent and not lab.IsLoaded and t < 1 do t = t + 0.05; task.wait(0.05) end
+                        task.wait(0.05)
+                        if old.Parent and curSheet ~= old then old.ImageTransparency = 1 end
+                    end)
+                end
                 -- a sheet that never turns "loaded" (too big for the device) would leave a black screen: say so
                 task.spawn(function()
                     local t = 0
@@ -5419,8 +5434,11 @@ do
                             local rows = math.max(math.ceil(cnt / d.cols), 1)
                             sheets[i] = Create("ImageLabel", {Name = "Sheet" .. i, BackgroundTransparency = 1, BorderSizePixel = 0, Image = img,
                                 Size = UDim2.fromScale(d.cols, rows), ScaleType = Enum.ScaleType.Stretch, ImageTransparency = 1,
-                                Visible = false, Active = false, ZIndex = 1, Parent = Screen})
+                                Visible = true, Active = false, ZIndex = 1, Parent = Screen})
                             sheetRows[i] = rows
+                            -- start decoding the texture now, while it is still invisible
+                            local newLab = sheets[i]
+                            task.spawn(function() pcall(function() game:GetService("ContentProvider"):PreloadAsync({newLab}) end) end)
                         else
                             failedS[i] = true
                         end
