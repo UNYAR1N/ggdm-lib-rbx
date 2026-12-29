@@ -5488,6 +5488,10 @@ do
                             sheetRows[i] = rows
                             -- start decoding the texture now, while it is still invisible
                             local newLab = sheets[i]
+                            if v.Ready and curSheet and curSheet.Visible and curSheet ~= newLab then
+                                newLab.ZIndex = 0; newLab.ImageTransparency = 0; newLab.Visible = true       -- hidden behind the opaque picture: only to make the engine upload it
+                                task.delay(0.8, function() if newLab.Parent and newLab ~= curSheet then newLab.Visible = false; newLab.ImageTransparency = 1 end end)
+                            end
                             task.spawn(function() pcall(function() game:GetService("ContentProvider"):PreloadAsync({newLab}) end) end)
                         else
                             failedS[i] = true
@@ -5499,9 +5503,18 @@ do
                 Try()
             end
             -- keep [cur-1 .. cur+AHEAD] resident (only when the clip has many sheets)
+            local pre = {}
             local function Window(cur)
                 if N <= 4 then return end
                 for i = cur + 1, math.min(cur + AHEAD, N) do LoadSheet(i) end
+                -- sheets further ahead are only downloaded to the disk cache (no label, no memory): by the time they are needed they open
+                -- instantly, so a slow link never makes the clip stop to "buffer"
+                for i = cur + AHEAD + 1, math.min(cur + 8, N) do
+                    if not pre[i] and not sheets[i] then
+                        pre[i] = true
+                        task.delay((i - cur) * 0.05, function() if not destroyed then GGDM.ResolveImage(UrlOf(i), function() end) end end)
+                    end
+                end
                 for i, lab in pairs(sheets) do
                     if (i < cur - 1 or i > cur + AHEAD + 1) and lab ~= curSheet then
                         sheets[i] = nil; pcall(function() lab:Destroy() end)
