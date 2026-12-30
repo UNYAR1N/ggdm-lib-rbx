@@ -13,6 +13,11 @@ local Window = GGDM:CreateWindow({
     SubTitle = "Premium Interface",
     Blur = true,
     CloseOnBackdrop = false,
+    -- Loading screen key art: a wide picture is panned left/right like a camera, a normal one is fitted to the screen.
+    -- A list of pictures cross-fades one into the next: LoadingImage = {"link1", "link2"}
+    LoadingImage = "https://raw.githubusercontent.com/UNYAR1N/ggdm-lib-rbx/main/mee.png",
+    -- LoadingImageTime = 6, LoadingFade = 1.4, LoadingPanSeconds = 7,   -- seconds per picture / cross-fade / pan speed
+    -- LoadingTouchToStart = true,                                       -- wait for a click on "TOUCH TO START" when loaded
     -- Theme = "Ocean",            -- Violet / Ocean / Rose / Mint / Sunset / Sakura / Slate / Amber (or your own color table)
     -- Accent = Color3.fromRGB(255, 120, 80),   -- change only the accent color
     -- Logo = "rbxassetid://123456",            -- or 123456 / "https://raw.githubusercontent.com/.../logo.png" / "logo.png"
