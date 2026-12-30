@@ -2200,7 +2200,9 @@ function GGDM:CreateWindow(cfg)
         if type(srcv) == "table" and srcv.Image == nil and srcv[1] ~= nil then for _, it in ipairs(srcv) do artList[#artList + 1] = it end
         elseif srcv ~= nil and srcv ~= "" then artList[1] = srcv end
     end
-    local ArtHolder = Create("Frame", {Name = "Art", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 500, Parent = LoaderRoot})
+    -- LoaderRoot is 100px bigger than the screen on every side, so the picture is fitted to the VISIBLE height (root minus 100px top and bottom) and
+    -- may run past the left / right edges (that is where it pans); it never goes past the top or bottom of the screen
+    local ArtHolder = Create("Frame", {Name = "Art", Position = UDim2.fromOffset(0, 100), Size = UDim2.new(1, 0, 1, -200), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 500, Parent = LoaderRoot})
     local artLayers = {}
     for i = 1, 2 do
         local box = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = i, Parent = ArtHolder})
@@ -2297,9 +2299,9 @@ function GGDM:CreateWindow(cfg)
     end
     if #artList > 0 then ArtShow(1) end
     -- shading so the text is readable on any picture: dark at the bottom, a little at the top-left
-    Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 240), BackgroundColor3 = Color3.new(0, 0, 0),
+    Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -100), Size = UDim2.new(1, 0, 0, 240), BackgroundColor3 = Color3.new(0, 0, 0),
         BorderSizePixel = 0, ZIndex = 501, Parent = LoaderRoot}, {Create("UIGradient", {Rotation = 270, Transparency = NS({{0, 0.2}, {0.6, 0.65}, {1, 1}})})})
-    Create("Frame", {Size = UDim2.new(0.6, 0, 0, 220), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 501, Parent = LoaderRoot},
+    Create("Frame", {Position = UDim2.fromOffset(100, 100), Size = UDim2.new(0.6, 0, 0, 220), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 501, Parent = LoaderRoot},
         {Create("UIGradient", {Rotation = 20, Transparency = NS({{0, 0.45}, {1, 1}})})})
     -- everything below lives in the visible screen area (LoaderRoot is 100px larger on every side)
     local Safe = Create("Frame", {Position = UDim2.fromOffset(100, 100), Size = UDim2.new(1, -200, 1, -200), BackgroundTransparency = 1, ZIndex = 502, Parent = LoaderRoot})
