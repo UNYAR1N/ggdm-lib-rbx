@@ -5330,19 +5330,24 @@ do
             if not par then return end
             local pw, ph = par.AbsoluteSize.X, par.AbsoluteSize.Y
             if pw <= 0 or ph <= 0 then return end
-            local bw = baseSize.X.Scale * pw + baseSize.X.Offset
-            local bh = baseSize.Y.Scale * ph + baseSize.Y.Offset
-            if bw <= 0 or bh <= 0 then return end
+            local hasOff = baseSize.X.Offset ~= 0 or baseSize.Y.Offset ~= 0
+            local bw = baseSize.X.Scale * pw
+            local bh = baseSize.Y.Scale * ph
             local ar = data and (data.w / data.h) or (16 / 9)
+            if hasOff or bw <= 0 or bh <= 0 then            -- a fixed-pixel box: let the engine fit it
+                if v.Fit then Aspect.AspectRatio = ar; Aspect.Parent = Screen; Screen.Size = baseSize return end
+                bw, bh = pw, ph
+            end
             local w, h = bw, bw / ar
             if v.Fit then
                 if h > bh then h, w = bh, bh * ar end
-                w, h = math.floor(w + 0.001), math.floor(h + 0.001)
             else
                 if h < bh then h, w = bh, bh * ar end
-                w, h = math.ceil(w - 0.001), math.ceil(h - 0.001)
             end
-            Screen.Size = UDim2.fromOffset(math.max(w, 1), math.max(h, 1))
+            -- sizes are given as fractions of the area (immune to UIScale / pixel rounding)
+            local fx, fy = w / pw, h / ph
+            if fx < 0.001 or fy < 0.001 or fx ~= fx or fy ~= fy then Screen.Size = baseSize return end
+            Screen.Size = UDim2.fromScale(fx, fy)
         end
         if Screen.Parent then layConn = Screen.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout) end
         task.defer(Layout)
@@ -5928,6 +5933,7 @@ do
         local aspect = ParseAspect(cfg.Aspect or cfg.Ratio or cfg.Shape or cfg.AspectRatio)
         if not aspect and tonumber(cfg.AspectW) and tonumber(cfg.AspectH) then aspect = ParseAspect({cfg.AspectW, cfg.AspectH}) end     -- AspectW = 9, AspectH = 16
         local maxH = cfg.MaxHeight or 460
+        local probe
         local function ShapeCard()
             local r = aspect
             if r == "auto" then
@@ -5935,15 +5941,22 @@ do
                 r = d and d.w and d.h and d.w / d.h or nil
             end
             if not r then return end
+            -- AbsoluteSize is in real screen pixels but Size offsets are in "design" pixels: when the window has a UIScale (mobile / SetScale)
+            -- they differ, which made the card poke out of the page or look squeezed. The probe measures that factor.
             local avail = Outer.AbsoluteSize.X
             if avail <= 0 then return end
-            local h = math.min(avail / r, maxH)
+            if not probe then
+                probe = Create("Frame", {Name = "Probe", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromOffset(100, 1), Active = false, Parent = Outer})
+            end
+            local sc = probe.AbsoluteSize.X / 100
+            if sc < 0.05 or sc ~= sc then sc = 1 end
+            local h = math.min(avail / r, maxH * sc)
             local w = math.min(h * r, avail)
             h = w / r
-            Outer.Size = UDim2.new(1, 0, 0, math.floor(h + 0.5))
+            Outer.Size = UDim2.new(1, 0, 0, math.max(math.floor(h / sc + 0.5), 1))
             Card.AnchorPoint = Vector2.new(0.5, 0)
             Card.Position = UDim2.new(0.5, 0, 0, 0)
-            Card.Size = UDim2.fromOffset(math.floor(w + 0.5), math.floor(h + 0.5))
+            Card.Size = UDim2.new(math.clamp(w / avail, 0, 1), 0, 1, 0)
         end
         function api:SetMaxHeight(h) maxH = math.max(60, tonumber(h) or 460); if aspect then ShapeCard() end end
         -- square corners: a Frame only clips its children to a rectangle, so with a rounded card the picture's corners would
