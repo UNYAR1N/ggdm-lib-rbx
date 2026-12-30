@@ -1072,6 +1072,30 @@ function GGDM.ResolveAudio(src, cb)
     end)
 end
 
+-- ===== load tracking =====
+-- Every picture / sound that is resolved (and every video player) counts as a pending load. The loading screen waits until nothing is
+-- pending, so the window opens with its videos, pictures and sounds already prepared.
+do
+    local pending, started, finished = 0, 0, 0
+    function GGDM._LoadStats() return pending, started, finished end
+    function GGDM._JobStart()
+        pending = pending + 1; started = started + 1
+        local d = false
+        return function() if not d then d = true; pending = math.max(0, pending - 1); finished = finished + 1 end end
+    end
+    for _, nm in ipairs({"ResolveImage", "ResolveAudio"}) do
+        local raw = GGDM[nm]
+        GGDM[nm] = function(src, cb)
+            local fin = GGDM._JobStart()
+            raw(src, function(...)
+                local ok, e = pcall(cb, ...)
+                fin()
+                if not ok then warn("[GGDM] " .. nm .. " callback: " .. tostring(e)) end
+            end)
+        end
+    end
+end
+
 -- ===== cache tools =====
 -- GGDM.CacheInfo(cb) -> cb({images = n, audio = n, bytes = n, files = n})   (reads the file sizes in the background)
 function GGDM.CacheInfo(cb)
@@ -2109,6 +2133,8 @@ function GGDM:CreateWindow(cfg)
 
     --================ Loader (preload assets before opening the UI) ================--
     self.Loading = true
+    self._holdPre = true
+    GGDM._PreloadN = (GGDM._PreloadN or 0) + 1       -- videos wait with Autoplay until the window has opened
     self.Launcher.Visible = false
     self.StarLayer.Visible = true   -- warm-up: render the backdrop during loading (still transparent) to avoid a first-open hitch
     -- the loader is one CanvasGroup: it fades out as a whole (border/background), then the window opens
@@ -2197,7 +2223,7 @@ function GGDM:CreateWindow(cfg)
         local x = math.clamp(el / MINTIME, 0, 1)
         local tp = x * x * (3 - 2 * x)                                       -- smooth start and finish
         local goal = math.min(tp, 0.1 + 0.9 * target)                       -- never ahead of what is really loaded
-        shown = Damp(shown, goal, 5, dt)
+        shown = math.max(shown, Damp(shown, goal, 5, dt))        -- the bar never goes backwards when more things to load are found
         local p = math.clamp(shown, 0, 1)
         LFill.Size = UDim2.fromScale(p, 1)
         LShine.Position = UDim2.new(1, -120 + ((t * 0.7) % 1.6 - 0.3) * 150, 0, 0)
@@ -2212,6 +2238,7 @@ function GGDM:CreateWindow(cfg)
         target = total > 0 and math.min(n / total, 1) or 1
     end
     function self:_LoaderProgress() return shown end
+    function self:_LoaderDone() target = 1; if ct == 0 then cn, ct = 1, 1 else cn = ct end end
     function self:_LoaderTouch()                      -- waits for a click (TOUCH TO START); returns at once when the option is off
         if not (cfg.LoadingTouchToStart or GGDM.LoadingTouchToStart) then return end
         touchWait = true
@@ -2228,7 +2255,7 @@ function GGDM:CreateWindow(cfg)
     task.defer(function()
         self:_Preload(function()
             if self.Destroyed then return end
-            self:_LoaderSet(1, 1)
+            self:_LoaderDone()
             local w = 0
             while not self.Destroyed and w < 8 and self:_LoaderProgress() < 0.995 do w = w + 0.05; task.wait(0.05) end      -- the bar always finishes
             task.wait(0.8)
@@ -2241,6 +2268,7 @@ function GGDM:CreateWindow(cfg)
             self.Loading = false
             self.Launcher.Visible = self.OpenEnabled ~= false
             if cfg.OpenOnStart ~= false or self._wantOpen then self:SetOpen(true) else self.StarLayer.Visible = false end
+            if self._holdPre then self._holdPre = false; GGDM._PreloadN = math.max(0, (GGDM._PreloadN or 1) - 1) end
             if self.Music and cfg.AutoPlayMusic ~= false then
                 task.delay(0.8, function() if not self.Destroyed and self.Music.State == "stopped" and not self.Music.Index then self.Music:Next() end end)
             end
@@ -4555,6 +4583,7 @@ function Win:_Preload(done)
         for _, s in ipairs(items) do pcall(function() s:Destroy() end) end
         done()
     end
+    local base0 = 0
     task.spawn(function()
         pcall(function()
             CP:PreloadAsync(items, function(id, status)
@@ -4564,17 +4593,32 @@ function Win:_Preload(done)
                 self:_LoaderSet(count, total)
             end)
         end)
-        -- wait for the logo (if any), at most 6 seconds
-        local t = 0
-        while self.Logo_Pending and t < 6 and not self.Destroyed do t = t + 0.1; task.wait(0.1) end
+        base0 = total
+        -- everything else the window needs: pictures, videos (first sheets + sound), gifs, logo, music... The script that built the window
+        -- registers them while it runs (every GGDM.ResolveImage / ResolveAudio / video player counts), so wait until nothing is pending
+        -- for a short moment. GGDM.LoadTimeout (seconds, default 60) is the longest we will wait.
+        local first2 = self.Music and self.Music.Tracks[1]
+        if first2 and type(first2.Sound) == "string" and first2.Sound:match("^https?://") then GGDM.ResolveAudio(first2.Sound, function() end) end
+        local quiet, waited, limit = 0, 0, GGDM.LoadTimeout or 60
+        while not self.Destroyed and waited < limit do
+            local pend, st, fin = GGDM._LoadStats()
+            self:_LoaderSet(count + fin, total + st)
+            if pend == 0 and not self.Logo_Pending then quiet = quiet + 0.1 else quiet = 0 end
+            if quiet >= 0.7 then break end
+            task.wait(0.1); waited = waited + 0.1
+        end
+        if waited >= limit then warn("[GGDM] loading took longer than GGDM.LoadTimeout; opening anyway") end
+        local _, st, fin = GGDM._LoadStats()
+        self:_LoaderSet(count + fin, total + st)
         finish()
     end)
-    task.delay(12, finish)   -- safety: open anyway after 12 seconds
+    task.delay((GGDM.LoadTimeout or 60) + 15, finish)   -- safety
 end
 
 function Win:Destroy(instant)
     if self.Destroyed then return end
     self.Destroyed = true
+    if self._holdPre then self._holdPre = false; GGDM._PreloadN = math.max(0, (GGDM._PreloadN or 1) - 1) end
     self:_Fire(self.OnDestroyCbs)
     local env = GetEnv()
     if env.GGDM_Active == self then env.GGDM_Active = nil end
@@ -5378,6 +5422,7 @@ do
         cfg = cfg or {}
         local v = {Ready = false, Playing = false, Time = 0, Idx = 0, Loop = cfg.Loop, Volume = cfg.Volume or 0.8, Speed = cfg.Speed or 1, Smooth = (cfg.Smooth == true), MultiPlay = cfg.MultiPlay}
         AllVids[v] = true
+        local jobDone = GGDM._JobStart()               -- the loading screen waits for this player to be ready (first pictures + sound)
         local Screen = Create("Frame", {Name = "GGDM_Video", BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
             ClipsDescendants = true, Size = cfg.Size or UDim2.fromScale(1, 1), Position = cfg.Position, AnchorPoint = cfg.AnchorPoint,
             LayoutOrder = cfg.LayoutOrder or 0, ZIndex = cfg.ZIndex or 1, Parent = cfg.Parent}, {Corner(cfg.Corner or 8)})
@@ -5642,6 +5687,7 @@ do
         function v:Destroy()
             if destroyed then return end
             destroyed = true
+            jobDone()
             AllVids[self] = nil
             self.Playing = false
             if conn then conn:Disconnect(); conn = nil end
@@ -5653,10 +5699,18 @@ do
         local function Begin()
             if v.Ready or destroyed then return end
             v.Ready = true
+            jobDone()
             Msg.Visible = false
             GoTo(1)
             if cfg.OnReady then task.spawn(pcall, cfg.OnReady, v) end
-            if cfg.Autoplay ~= false then v:Play() end
+            if cfg.Autoplay ~= false then
+                if (GGDM._PreloadN or 0) > 0 then            -- the window is still loading: start playing when it opens, not behind the loading screen
+                    task.spawn(function()
+                        while (GGDM._PreloadN or 0) > 0 and not destroyed do task.wait(0.1) end
+                        if not destroyed and not v.Playing then v:Play() end
+                    end)
+                else v:Play() end
+            end
         end
 
         conn = RunService.RenderStepped:Connect(function(dt)
@@ -5762,6 +5816,7 @@ do
             if Stale() then return end
             if not d then
                 Msg.Text = "Video failed to load"
+                jobDone()
                 warn("[GGDM] video: " .. tostring(err))
                 if cfg.OnError then task.spawn(pcall, cfg.OnError, err) end
                 return
@@ -5861,6 +5916,7 @@ do
             streamLoad = LoadSheet
             streamFailed = function(i) return failedS[i] end
             local need = (N <= 4) and N or math.min(2, N)
+            if (GGDM._PreloadN or 0) > 0 then need = math.min(N, GGDM.PreloadSheets or 8) end      -- window still loading: get more of the clip ready up front
             local got, bad = 0, false
             Msg.Text = "Loading images 0/" .. need
             for i = 1, need do
@@ -5871,6 +5927,7 @@ do
                     if got == need then
                         if bad then
                             Msg.Text = "Video failed to load (image link?)"
+                            jobDone()
                             warn("[GGDM] video: some image sheets could not be downloaded: " .. UrlOf(1))
                             if cfg.OnError then task.spawn(pcall, cfg.OnError, "sheets") end
                             return
