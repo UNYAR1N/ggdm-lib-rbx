@@ -2132,67 +2132,92 @@ function GGDM:CreateWindow(cfg)
     local Glow1 = GlowBlob(0.3, 0.35, 700, Theme.Accent)
     local Glow2 = GlowBlob(0.72, 0.68, 600, Theme.Accent2)
     local Loader = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.fromOffset(340, 230), BackgroundTransparency = 1, ZIndex = 501, Parent = LoaderRoot})
-    local LoaderScale = Create("UIScale", {Scale = 0.92, Parent = Loader})
-    -- orbit spinner: 12 dots, a bright head with a fading tail
-    local Spinner = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.fromOffset(46, 46),
-        BackgroundTransparency = 1, ZIndex = 502, Parent = Loader})
-    local dots = {}
-    for i = 1, 12 do
-        local ang = (i - 1) / 12 * math.pi * 2
-        dots[i] = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, math.sin(ang) * 18, 0.5, -math.cos(ang) * 18),
-            Size = UDim2.fromOffset(6, 6), BackgroundColor3 = i % 2 == 0 and Bright or Color3.new(1, 1, 1), BorderSizePixel = 0,
-            ZIndex = 502, Parent = Spinner}, {Round()})
+        Size = UDim2.fromOffset(380, 190), BackgroundTransparency = 1, ZIndex = 501, Parent = LoaderRoot})
+    local LoaderScale = Create("UIScale", {Scale = 0.94, Parent = Loader})
+    -- slow floating specks behind the title
+    local rng = Random.new()
+    local specks = {}
+    for i = 1, 18 do
+        local sz = rng:NextInteger(2, 5)
+        specks[i] = {x = rng:NextNumber(), y = rng:NextNumber(), sp = rng:NextNumber(0.015, 0.05), ph = rng:NextNumber(0, 6.28),
+            f = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(sz, sz), BorderSizePixel = 0, ZIndex = 500,
+                BackgroundColor3 = i % 3 == 0 and Bright or Color3.new(1, 1, 1), BackgroundTransparency = 0.75, Parent = LoaderRoot}, {Round()})}
     end
-    self._LoaderTitle = Label({Text = tostring(self.Title), NoTr = true, Font = Fonts.Title, TextSize = 36, TextXAlignment = CENTER,
-        TextColor3 = Color3.new(1, 1, 1), TextTruncate = TRUNC, ZIndex = 502,
-        Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 0, 44), Parent = Loader})
-    Label({Text = "// " .. string.upper(self.SubTitle), NoTr = true, Font = Fonts.Mono, TextSize = 11, TextColor3 = Color3.fromRGB(170, 170, 190),
-        TextXAlignment = CENTER, Position = UDim2.fromOffset(0, 112), Size = UDim2.new(1, 0, 0, 14), ZIndex = 502, Parent = Loader})
-    local LTrack = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 158), Size = UDim2.fromOffset(280, 6),
-        BackgroundColor3 = Color3.fromRGB(42, 42, 56), BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 502,
-        Parent = Loader}, {Round()})
+    -- title + subtitle
+    self._LoaderTitle = Label({Text = tostring(self.Title), NoTr = true, Font = Fonts.Title, TextSize = 42, TextXAlignment = CENTER,
+        TextColor3 = Color3.new(1, 1, 1), TextTruncate = TRUNC, ZIndex = 502, TextTransparency = 1,
+        Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 50), Parent = Loader})
+    local LSub = Label({Text = "// " .. string.upper(self.SubTitle), NoTr = true, Font = Fonts.Mono, TextSize = 11, TextColor3 = Color3.fromRGB(170, 170, 190),
+        TextXAlignment = CENTER, Position = UDim2.fromOffset(0, 70), Size = UDim2.new(1, 0, 0, 14), ZIndex = 502, TextTransparency = 1, Parent = Loader})
+    -- stage text (left) and percentage (right) above the bar
+    local LoaderStage = Label({Text = Tr("PREPARING"), Font = Fonts.Mono, TextSize = 11, TextColor3 = Color3.fromRGB(170, 170, 190), TextXAlignment = LEFT,
+        Position = UDim2.fromOffset(30, 110), Size = UDim2.fromOffset(240, 16), ZIndex = 502, Parent = Loader})
+    local LoaderPct = Label({Text = "0%", NoTr = true, Font = Fonts.Mono, TextSize = 14, TextColor3 = Bright, TextXAlignment = RIGHT,
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromOffset(350, 107), Size = UDim2.fromOffset(80, 18), ZIndex = 502, Parent = Loader})
+    -- progress bar: gradient fill, a glowing head, a sweeping shine
+    local LTrack = Create("Frame", {Position = UDim2.fromOffset(30, 132), Size = UDim2.fromOffset(320, 8),
+        BackgroundColor3 = Color3.fromRGB(34, 34, 48), BorderSizePixel = 0, ZIndex = 502, Parent = Loader}, {Round()})
+    Create("UIStroke", {Color = Color3.fromRGB(70, 70, 96), Transparency = 0.5, Thickness = 1, Parent = LTrack})
+    local LClip = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 503, Parent = LTrack}, {Round()})
     local LFill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
-        ZIndex = 503, Parent = LTrack}, {Round(), Grad({Bright, Color3.new(1, 1, 1)}, 0)})
-    local LShine = Create("Frame", {Size = UDim2.fromOffset(60, 6), BackgroundColor3 = Theme.White, BackgroundTransparency = 0.6,
+        ZIndex = 503, Parent = LClip}, {Round(), Grad({Theme.Accent, Bright}, 0)})
+    local LShine = Create("Frame", {Size = UDim2.fromOffset(70, 8), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.55,
         BorderSizePixel = 0, ZIndex = 504, Parent = LFill}, {Create("UIGradient", {Transparency = NS({{0, 1}, {0.5, 0}, {1, 1}})})})
-    local LoaderCount = Label({Text = "LOADING ASSETS  0/0", Font = Fonts.Mono, TextSize = 10, TextColor3 = Color3.fromRGB(170, 170, 190),
-        TextXAlignment = CENTER, Position = UDim2.fromOffset(0, 176), Size = UDim2.new(1, 0, 0, 14), ZIndex = 502, Parent = Loader})
-    local LoaderPct = Label({Text = "0%", NoTr = true, Font = Fonts.Mono, TextSize = 11, TextColor3 = Bright,
-        TextXAlignment = CENTER, Position = UDim2.fromOffset(0, 194), Size = UDim2.new(1, 0, 0, 14), ZIndex = 502, Parent = Loader})
+    local LHead = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(26, 26),
+        BackgroundColor3 = Bright, BackgroundTransparency = 0.82, BorderSizePixel = 0, ZIndex = 503, Parent = LTrack}, {Round()})
+    Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 504, Parent = LHead}, {Round()})
+    local LoaderCount = Label({Text = "", Font = Fonts.Mono, TextSize = 10, TextColor3 = Color3.fromRGB(120, 120, 146),
+        TextXAlignment = CENTER, Position = UDim2.fromOffset(0, 154), Size = UDim2.new(1, 0, 0, 14), ZIndex = 502, Parent = Loader})
     LoaderRoot:SetAttribute("GGDM_NoTheme", true)
     for _, d in ipairs(LoaderRoot:GetDescendants()) do d:SetAttribute("GGDM_NoTheme", true) end
-    Tween(LoaderRoot, 0.3, {GroupTransparency = 0})
-    Tween(LoaderScale, 0.6, {Scale = 1}, BACK)
+    Tween(LoaderRoot, 0.35, {GroupTransparency = 0})
+    Tween(LoaderScale, 0.7, {Scale = 1}, BACK)
+    Tween(self._LoaderTitle, 0.7, {TextTransparency = 0}, QUAD)
+    task.delay(0.15, function() Tween(LSub, 0.7, {TextTransparency = 0}, QUAD) end)
     local loaderConn
-    local shown, target = 0, 0
+    local shown, target = 0, 0                       -- shown = what the bar draws, target = real loading progress (0..1)
+    local t0, stage = os.clock(), 0
+    local MINTIME = 2.2                              -- the bar always takes at least this long, so a cached start is a clean 0 -> 100% and never a flash
+    local STAGES = {{0, "PREPARING"}, {0.25, "LOADING ASSETS"}, {0.78, "BUILDING INTERFACE"}, {0.97, "READY"}}
     loaderConn = RunService.RenderStepped:Connect(function(dt)
         if self.Destroyed then loaderConn:Disconnect(); return end
         local t = os.clock()
-        for i, d in ipairs(dots) do
-            local ph = (t * 1.5 - (i - 1) / 12) % 1            -- 0 = head, 1 = tail end
-            d.BackgroundTransparency = 0.05 + ph * 0.9
-            local sz = 6 - ph * 3
-            d.Size = UDim2.fromOffset(sz, sz)
-        end
-        shown = Damp(shown, target, 7, dt)
-        LFill.Size = UDim2.fromScale(math.clamp(shown, 0, 1), 1)
-        LShine.Position = UDim2.new(1, -60 + ((t * 0.9) % 1.6 - 0.3) * 80, 0, 0)
-        LoaderPct.Text = math.floor(math.clamp(shown, 0, 1) * 100 + 0.5) .. "%"
+        local el = t - t0
+        local tp = 1 - (1 - math.clamp(el / MINTIME, 0, 1)) ^ 2.2         -- eased time progress
+        local goal = math.min(tp, 0.1 + 0.9 * target)                       -- never ahead of what is really loaded
+        shown = Damp(shown, goal, 8, dt)
+        local p = math.clamp(shown, 0, 1)
+        LFill.Size = UDim2.fromScale(p, 1)
+        LHead.Position = UDim2.new(p, 0, 0.5, 0)
+        LHead.BackgroundTransparency = 0.8 + math.sin(t * 5) * 0.06
+        LShine.Position = UDim2.new(1, -70 + ((t * 0.9) % 1.6 - 0.3) * 90, 0, 0)
+        LoaderPct.Text = math.floor(p * 100 + 0.5) .. "%"
+        local st = 1
+        for i, d in ipairs(STAGES) do if p >= d[1] then st = i end end
+        if st ~= stage then stage = st; LoaderStage.Text = Tr(STAGES[st][2]) end
         Glow1.Position = UDim2.fromScale(0.3 + math.sin(t * 0.4) * 0.04, 0.35 + math.cos(t * 0.3) * 0.04)
         Glow2.Position = UDim2.fromScale(0.72 + math.cos(t * 0.35) * 0.04, 0.68 + math.sin(t * 0.3) * 0.04)
+        for _, sp in ipairs(specks) do
+            local y = (sp.y - el * sp.sp) % 1
+            sp.f.Position = UDim2.fromScale((sp.x + math.sin(t * 0.5 + sp.ph) * 0.015) % 1, y)
+            sp.f.BackgroundTransparency = 0.6 + 0.3 * math.abs(math.sin(t * 0.8 + sp.ph))
+        end
     end)
     function self:_LoaderSet(n, total)
-        LoaderCount.Text = Tr("LOADING ASSETS") .. "  " .. n .. "/" .. total
+        LoaderCount.Text = total > 0 and (n .. " / " .. total .. "  " .. Tr("assets")) or ""
         target = total > 0 and math.min(n / total, 1) or 1
     end
+    function self:_LoaderProgress() return shown end
 
     if cfg.Logo then self.Logo_Pending = true; self:SetLogo(cfg.Logo) end
     task.defer(function()
         self:_Preload(function()
             if self.Destroyed then return end
             self:_LoaderSet(1, 1)
-            task.wait(0.55)                      -- let the bar visibly reach 100%
+            local w = 0
+            while not self.Destroyed and w < 8 and self:_LoaderProgress() < 0.995 do w = w + 0.05; task.wait(0.05) end      -- the bar always finishes
+            task.wait(0.4)
             Tween(LoaderScale, 0.35, {Scale = 1.04}, QUAD)
             Tween(LoaderRoot, 0.35, {GroupTransparency = 1}, QUAD)
             task.wait(0.4)                       -- wait for the loader to fully disappear before opening the window, so no border pokes through
