@@ -911,6 +911,35 @@ local function ImgKind(b)
     return nil
 end
 function GGDM._ImgKind(b) return ImgKind(b) end
+-- picture size read from the file header (png / jpeg / webp): used so the loading screen knows if a picture is a wide panorama
+local function ImgDims(b)
+    if type(b) ~= "string" or #b < 30 then return nil end
+    local ok, w, h = pcall(function()
+        if b:sub(1, 8) == "\137PNG\r\n\26\n" then return string.unpack(">I4", b, 17), string.unpack(">I4", b, 21) end
+        if b:sub(1, 2) == "\255\216" then
+            local i = 3
+            while i < #b - 9 do
+                if b:byte(i) ~= 255 then i = i + 1
+                else
+                    local m = b:byte(i + 1)
+                    if m == 255 then i = i + 1
+                    elseif (m >= 0xC0 and m <= 0xCF) and m ~= 0xC4 and m ~= 0xC8 and m ~= 0xCC then
+                        return string.unpack(">I2", b, i + 7), string.unpack(">I2", b, i + 5)
+                    else i = i + 2 + string.unpack(">I2", b, i + 2) end
+                end
+            end
+        end
+        if b:sub(1, 4) == "RIFF" and b:sub(9, 12) == "WEBP" then
+            local c = b:sub(13, 16)
+            if c == "VP8X" then return 1 + string.unpack("<I3", b, 25), 1 + string.unpack("<I3", b, 28) end
+            if c == "VP8 " then return bit32.band(string.unpack("<I2", b, 27), 0x3FFF), bit32.band(string.unpack("<I2", b, 29), 0x3FFF) end
+            if c == "VP8L" then local v = string.unpack("<I4", b, 22); return 1 + bit32.band(v, 0x3FFF), 1 + bit32.band(bit32.rshift(v, 14), 0x3FFF) end
+        end
+    end)
+    if ok and w and h and w > 0 and h > 0 then return Vector2.new(w, h) end
+    return nil
+end
+GGDM._ImgDims, GGDM._WantDims = {}, {}
 -- GGDM.VideoDebug = true  (or Debug = true on a video) shows an overlay that says WHICH job caused each hitch
 local ProfEv = {}
 function GGDM._Prof(name, ms) ProfEv[#ProfEv + 1] = {os.clock(), name, ms or 0}; if #ProfEv > 40 then table.remove(ProfEv, 1) end end
@@ -949,6 +978,7 @@ function GGDM.ResolveImage(src, cb)
                     if okf then found = p; CacheOk[p] = true; break end
                 end
             end
+            if found and GGDM._WantDims[src] and not GGDM._ImgDims[src] then GGDM._ImgDims[src] = ImgDims(FS.Read(found)) end
             if not found then
                 local body, kind, loose, looseKind
                 for try = 1, 3 do
@@ -977,6 +1007,7 @@ function GGDM.ResolveImage(src, cb)
                 GGDM._Prof("writefile " .. math.floor(#body / 1024) .. "KB", (os.clock() - t0) * 1000)
                 if not found then return cb(nil) end
                 CacheOk[found] = true
+                if GGDM._WantDims[src] then GGDM._ImgDims[src] = ImgDims(body) end
             end
             local t1 = os.clock()
             local ok, asset = pcall(getcustomasset, found)
@@ -2160,15 +2191,108 @@ function GGDM:CreateWindow(cfg)
     -- Layout like a game's start-up / patch screen: key art over the whole screen, the title top-left, a thin bar along the bottom with
     -- "Loading ... [n/total] 18.73 %" on the left and the stage on the right. cfg.LoadingImage = the key art (asset id or link),
     -- cfg.LoadingTouchToStart = true waits for a click on a "TOUCH TO START" band when everything is ready.
-    local shotSrc = cfg.LoadingImage or cfg.LoaderImage or GGDM.LoadingImage
-    local Art = Create("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1, Image = "", ImageTransparency = 1, ScaleType = Enum.ScaleType.Crop, ZIndex = 500, Parent = LoaderRoot})
-    if shotSrc and shotSrc ~= "" then
-        local function SetArt(id) if id and Art.Parent then Art.Image = id; Tween(Art, 0.8, {ImageTransparency = 0}, QUAD) end end
-        if type(shotSrc) == "number" then SetArt("rbxassetid://" .. shotSrc)
-        elseif tostring(shotSrc):match("^https?://") then GGDM.ResolveImage(tostring(shotSrc), SetArt)
-        else SetArt(GGDM.NormalizeSoundId and tostring(shotSrc):match("^%d+$") and ("rbxassetid://" .. shotSrc) or tostring(shotSrc)) end
+    -- Key art: one picture or a list ({"link1", 123456, {Image = "link", Aspect = 4}, ...}). A normal picture is fitted to the screen (no gaps);
+    -- a picture wider / taller than the screen is panned slowly like a camera; with several pictures they cross-fade one into the next.
+    -- cfg.LoadingImageTime = seconds per picture (default 6), cfg.LoadingFade = cross-fade seconds (default 1.4)
+    local artList = {}
+    do
+        local srcv = cfg.LoadingImage or cfg.LoaderImage or GGDM.LoadingImage
+        if type(srcv) == "table" and srcv.Image == nil and srcv[1] ~= nil then for _, it in ipairs(srcv) do artList[#artList + 1] = it end
+        elseif srcv ~= nil and srcv ~= "" then artList[1] = srcv end
     end
+    local ArtHolder = Create("Frame", {Name = "Art", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 500, Parent = LoaderRoot})
+    local artLayers = {}
+    for i = 1, 2 do
+        artLayers[i] = {a = 0, aspect = nil, since = 0, pan0 = 0, pass = 10, ox = 0, oy = 0, wf = 1.04, hf = 1.04, on = false,
+            img = Create("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1.04, 1.04),
+                BackgroundTransparency = 1, Image = "", ImageTransparency = 1, ScaleType = Enum.ScaleType.Crop, ZIndex = i, Parent = ArtHolder})}
+    end
+    local artFront, artIdx, artFading, artNextAt, artBusy = nil, 0, nil, math.huge, false
+    local FADE = cfg.LoadingFade or 1.4
+    local SHOW = cfg.LoadingImageTime or 6
+    local function ArtResolve(item, cb)
+        local sv = type(item) == "table" and (item.Image or item[1]) or item
+        local asp = type(item) == "table" and (item.Aspect or item.Ratio) or nil
+        local function done(id)
+            if not id then return cb(nil) end
+            if not asp and type(sv) == "string" and GGDM._ImgDims[sv] then asp = GGDM._ImgDims[sv].X / GGDM._ImgDims[sv].Y end
+            cb(id, asp)
+        end
+        if type(sv) == "number" then done("rbxassetid://" .. math.floor(sv))
+        elseif type(sv) == "string" and sv:match("^https?://") then GGDM._WantDims[sv] = true; GGDM.ResolveImage(sv, done)
+        elseif type(sv) == "string" and sv:match("^%d+$") then done("rbxassetid://" .. sv)
+        elseif type(sv) == "string" and sv ~= "" then done(sv)
+        else cb(nil) end
+    end
+    -- sizes are fractions of the screen (immune to UIScale); the picture is always at least 4% larger than the screen so no edge or seam can show
+    local function ArtFit(L)
+        local W, H = ArtHolder.AbsoluteSize.X, ArtHolder.AbsoluteSize.Y
+        if W <= 0 or H <= 0 then return end
+        local c = W / H
+        local a = L.aspect
+        if not a then
+            L.img.ScaleType = Enum.ScaleType.Crop; L.wf, L.hf = 1.04, 1.04
+        else
+            L.img.ScaleType = Enum.ScaleType.Stretch
+            if a >= c then L.hf = 1.04; L.wf = 1.04 * a / c else L.wf = 1.04; L.hf = 1.04 * c / a end
+        end
+        L.img.Size = UDim2.fromScale(L.wf, L.hf)
+        local ox, oy = L.wf - 1, L.hf - 1
+        L.ox = ox > 0.12 and ox or 0                    -- pans only when there is something to see
+        L.oy = oy > 0.12 and oy or 0
+        local ov = math.max(L.ox, L.oy)
+        L.pass = ov > 0 and math.max(SHOW, ov * (cfg.LoadingPanSeconds or 7)) or SHOW      -- seconds for one sweep
+        L.fitW, L.fitH = W, H
+    end
+    local function ArtShow(n)
+        if artBusy then return end
+        artBusy = true
+        ArtResolve(artList[n], function(id, asp)
+            artBusy = false
+            if not id or not ArtHolder.Parent then artNextAt = os.clock() + 2; return end
+            local nx = artFront == 1 and 2 or 1
+            local L, old = artLayers[nx], artLayers[artFront or 0]
+            L.img.Image = id
+            L.img.ZIndex, L.aspect, L.a, L.on, L.since = 2, asp, 0, true, os.clock()
+            L.pan0, L.fitW = os.clock(), nil
+            if old then old.img.ZIndex = 1 end
+            artFading, artIdx = nx, n
+        end)
+    end
+    local function ArtStep(dt)
+        local now = os.clock()
+        local W, H = ArtHolder.AbsoluteSize.X, ArtHolder.AbsoluteSize.Y
+        for _, L in ipairs(artLayers) do
+            if L.on then
+                if not L.aspect and now - L.since < 3 then               -- the engine reports the size of a loaded picture
+                    pcall(function() local sz = L.img.ContentImageSize; if sz.X > 0 and sz.Y > 0 then L.aspect = sz.X / sz.Y; L.fitW = nil end end)
+                end
+                if L.fitW ~= W or L.fitH ~= H then ArtFit(L) end
+                -- camera pan: smooth ease back and forth along the long side
+                local p = 0.5 - 0.5 * math.cos((now - L.pan0) / L.pass * math.pi)
+                local cx = L.ox > 0 and (L.wf / 2 + p * (1 - L.wf)) or 0.5
+                local cy = L.oy > 0 and (L.hf / 2 + p * (1 - L.hf)) or 0.5
+                L.img.Position = UDim2.fromScale(cx, cy)
+            end
+        end
+        if artFading then
+            local L = artLayers[artFading]
+            L.a = math.min(1, L.a + dt / FADE)
+            local e = L.a * L.a * (3 - 2 * L.a)
+            L.img.ImageTransparency = 1 - e
+            if L.a >= 1 then                                           -- the new picture is fully opaque: the old one can go
+                local old = artLayers[artFront or 0]
+                if old and artFront ~= artFading then old.on = false; old.img.ImageTransparency = 1; old.img.Image = "" end
+                artFront, artFading = artFading, nil
+                local Lf = artLayers[artFront]
+                local pan = Lf.ox > 0 or Lf.oy > 0
+                artNextAt = #artList > 1 and (now + (pan and math.min(Lf.pass, math.max(SHOW, 12)) or SHOW)) or math.huge
+            end
+        elseif #artList > 1 and now >= artNextAt and not artBusy then
+            ArtShow(artIdx % #artList + 1)
+        end
+    end
+    if #artList > 0 then ArtShow(1) end
     -- shading so the text is readable on any picture: dark at the bottom, a little at the top-left
     Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 240), BackgroundColor3 = Color3.new(0, 0, 0),
         BorderSizePixel = 0, ZIndex = 501, Parent = LoaderRoot}, {Create("UIGradient", {Rotation = 270, Transparency = NS({{0, 0.2}, {0.6, 0.65}, {1, 1}})})})
@@ -2224,6 +2348,7 @@ function GGDM:CreateWindow(cfg)
         shown = math.max(shown, Damp(shown, goal, 5, dt))        -- the bar never goes backwards when more things to load are found
         local p = math.clamp(shown, 0, 1)
         LFill.Size = UDim2.fromScale(p, 1)
+        ArtStep(dt)
         local st = 1
         for i, d in ipairs(STAGES) do if p >= d[1] then st = i end end
         if st ~= stage then stage = st; LoaderStage.Text = Tr(STAGES[st][2]) end
