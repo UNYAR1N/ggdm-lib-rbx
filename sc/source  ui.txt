@@ -5196,21 +5196,31 @@ do
         v.Fit = fit ~= false
         local baseSize = cfg.Size or UDim2.fromScale(1, 1)
         local layConn
+        -- the picture's box is always computed here from the real size of the area it lives in (never from a UIAspectRatioConstraint, which
+        -- can be stale / ignored and then made the picture poke out or look squeezed): Fit = whole picture inside, Fit = false = covers the area
+        if not cfg.Position then Screen.AnchorPoint = Vector2.new(0.5, 0.5); Screen.Position = UDim2.fromScale(0.5, 0.5) end
         local function Layout()
             local par = Screen.Parent
-            if v.Fit or not par or not data then
-                Aspect.Parent = Screen
-                Screen.Size = baseSize
-                return
-            end
             Aspect.Parent = nil
+            if not par then return end
             local pw, ph = par.AbsoluteSize.X, par.AbsoluteSize.Y
             if pw <= 0 or ph <= 0 then return end
-            local ar = data.w / data.h
-            local w, h = pw, pw / ar
-            if h < ph then h, w = ph, ph * ar end
-            Screen.Size = UDim2.fromOffset(math.ceil(w), math.ceil(h))
+            local bw = baseSize.X.Scale * pw + baseSize.X.Offset
+            local bh = baseSize.Y.Scale * ph + baseSize.Y.Offset
+            if bw <= 0 or bh <= 0 then return end
+            local ar = data and (data.w / data.h) or (16 / 9)
+            local w, h = bw, bw / ar
+            if v.Fit then
+                if h > bh then h, w = bh, bh * ar end
+                w, h = math.floor(w + 0.001), math.floor(h + 0.001)
+            else
+                if h < bh then h, w = bh, bh * ar end
+                w, h = math.ceil(w - 0.001), math.ceil(h - 0.001)
+            end
+            Screen.Size = UDim2.fromOffset(math.max(w, 1), math.max(h, 1))
         end
+        if Screen.Parent then layConn = Screen.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout) end
+        task.defer(Layout)
         function v:SetFit(b) self.Fit = b and true or false; Layout() end
         local snd, sndReady, conn = nil, false, nil
         local destroyed = false
@@ -5314,7 +5324,7 @@ do
                             if destroyed or bufSheet ~= si then return end
                             if not l then Msg.Text = "Sheet " .. si .. " could not be downloaded"; v.Playing = false; return end
                             bufSheet = nil; Msg.Visible = false
-                            if resumeSnd and snd and v.Playing then pcall(function() snd.TimePosition = v.Time; snd:Play() end) end
+                            if resumeSnd and snd and v.Playing then pcall(function() snd.TimePosition = v.Time; snd:Play() end); v._hold = os.clock() + 0.7 end
                             resumeSnd = false
                             local w = wantIdx; wantIdx = nil
                             if w then v.Idx = 0; GoSheet(w) end
@@ -5393,7 +5403,7 @@ do
             self.Time = t
             GoTo(IdxAt(t))
             GhostOff()
-            if not silent and snd and sndReady then pcall(function() snd.TimePosition = t end) end
+            if not silent and snd and sndReady then pcall(function() snd.TimePosition = t end); v._hold = os.clock() + 0.7 end
         end
         function v:SetSpeed(x)
             self.Speed = math.clamp(tonumber(x) or 1, 0.25, 4)
@@ -5409,7 +5419,7 @@ do
             if mp == false then
                 for o in pairs(AllVids) do if o ~= self and o.Playing and not o._destroyedFlag then pcall(o.Pause, o) end end
             end
-            if snd and sndReady then pcall(function() snd.TimePosition = self.Time; snd.PlaybackSpeed = self.Speed; snd:Play() end) end
+            if snd and sndReady then pcall(function() snd.TimePosition = self.Time; snd.PlaybackSpeed = self.Speed; snd:Play() end); v._hold = os.clock() + 0.7 end
             if cfg.OnState then task.spawn(pcall, cfg.OnState, true) end
         end
         function v:Pause()
@@ -5488,9 +5498,9 @@ do
             -- using it directly makes the picture hold and then jump.)
             if dt > 0.1 then dt = 0.1 end
             v.Time = v.Time + dt * v.Speed
-            if snd and sndReady then
+            if snd and sndReady and os.clock() >= (v._hold or 0) then
                 local okp, tp, pl = pcall(ReadSnd)
-                if okp and pl then
+                if okp and pl and not (v.Time < 0.5 and tp > v.Time + 0.35 and tp >= dur - 0.3) then
                     local drift = tp - v.Time
                     if math.abs(drift) > 0.35 then v.Time = tp                          -- far off (seek, buffering): jump
                     else v.Time = v.Time + drift * math.min(1, dt * 2) end              -- close: slide gently every frame, never a visible jump
@@ -5500,7 +5510,7 @@ do
                 if v.Loop then
                     v.Time = 0
                     GoTo(1)
-                    if snd and sndReady then pcall(function() snd.TimePosition = 0; if not snd.IsPlaying then snd:Play() end end) end
+                    if snd and sndReady then pcall(function() snd.TimePosition = 0; if not snd.IsPlaying then snd:Play() end end); v._hold = os.clock() + 0.7 end
                 else
                     GoTo(total)
                     v.Playing = false
@@ -5554,7 +5564,6 @@ do
             Aspect.AspectRatio = d.w / d.h
             Layout()
             task.defer(Layout)
-            if Screen.Parent then layConn = Screen.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout) end
             local soundSrc = cfg.Sound
             if soundSrc == nil then soundSrc = d.snd end
             local function Audio()
@@ -5569,7 +5578,7 @@ do
                 else
                     warn("[GGDM] video: soundtrack could not be loaded, playing without sound")
                 end
-                if not done then done = true; Begin() elseif id and v.Playing then pcall(function() snd.TimePosition = v.Time; snd:Play() end) end
+                if not done then done = true; Begin() elseif id and v.Playing then pcall(function() snd.TimePosition = v.Time; snd:Play() end); v._hold = os.clock() + 0.7 end
             end)
             end
             if d.mode ~= "sheet" then return Audio() end
@@ -5824,7 +5833,6 @@ do
         -- big centre play mark (fades in when paused)
         local Big = Create("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(60, 60),
             BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0, GroupTransparency = 1, ZIndex = 95, Parent = Stage}, {Round()})
-        local uiS = 1                                           -- size of the control bar / pop-ups / centre mark relative to their design size (follows the picture)
         local BigScale = Create("UIScale", {Scale = 0.8, Parent = Big})
         local bigPlay = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 96, Parent = Big})
         local bp = PolyTri(bigPlay, 20, 24, W1, false, 96); bp.Position = UDim2.fromOffset(24, 18)
@@ -5832,8 +5840,8 @@ do
         Bar(bigPause, 20, 18, 7, 24, W1, 96); Bar(bigPause, 33, 18, 7, 24, W1, 96)
         local function Flash(playing)              -- the YouTube "pop" when you press play / pause
             bigPlay.Visible = not playing; bigPause.Visible = playing
-            Big.GroupTransparency = 0; BigScale.Scale = 0.8 * uiS
-            Tween(BigScale, 0.45, {Scale = 1.35 * uiS}, QUINT)
+            Big.GroupTransparency = 0; BigScale.Scale = 0.8
+            Tween(BigScale, 0.45, {Scale = 1.35}, QUINT)
             Tween(Big, 0.45, {GroupTransparency = 1}, QUINT)
         end
 
@@ -5841,7 +5849,6 @@ do
             local Ctl = Create("CanvasGroup", {Name = "Controls", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 64),
                 BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 0, ZIndex = 100, Visible = ctlOn, Parent = Stage})
             api._ctl = Ctl
-            local CtlScale = Create("UIScale", {Scale = 1, Parent = Ctl})
             local Shade = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 100, Parent = Ctl})
             Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.25)}), Parent = Shade})
             local RED = Color3.fromRGB(255, 48, 64)
@@ -5925,7 +5932,7 @@ do
                 local P = Create("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(w, h), BackgroundColor3 = Color3.fromRGB(22, 22, 30),
                     BackgroundTransparency = 0.04, BorderSizePixel = 0, GroupTransparency = 1, Visible = false, Active = true, ZIndex = 130, Parent = Stage}, {Corner(10)})
                 P:SetAttribute("GGDM_NoTheme", true)
-                local pop = {P = P, sc = Create("UIScale", {Scale = 0.85 * uiS, Parent = P}), open = false, btn = btn}
+                local pop = {P = P, sc = Create("UIScale", {Scale = 0.85, Parent = P}), open = false, btn = btn}
                 pops[#pops + 1] = pop
                 return pop
             end
@@ -5935,16 +5942,16 @@ do
                 if on then
                     local sw = Stage.AbsoluteSize.X
                     local cx = pop.btn.AbsolutePosition.X + pop.btn.AbsoluteSize.X / 2 - Stage.AbsolutePosition.X
-                    local half = pop.P.Size.X.Offset * uiS / 2
+                    local half = pop.P.Size.X.Offset / 2
                     if sw > half * 2 + 12 then cx = math.clamp(cx, half + 6, sw - half - 6) end
                     pop.P.Position = UDim2.fromOffset(cx, pop.btn.AbsolutePosition.Y - Stage.AbsolutePosition.Y - 6)
                     pop.P.Visible = true
                     Tween(pop.P, 0.18, {GroupTransparency = 0}, QUINT)
-                    Tween(pop.sc, 0.3, {Scale = uiS}, BACK)
+                    Tween(pop.sc, 0.3, {Scale = 1}, BACK)
                     if pop.onOpen then pop.onOpen() end
                 else
                     Tween(pop.P, 0.14, {GroupTransparency = 1}, QUINT)
-                    Tween(pop.sc, 0.14, {Scale = 0.88 * uiS}, QUINT)
+                    Tween(pop.sc, 0.14, {Scale = 0.88}, QUINT)
                     task.delay(0.16, function() if not pop.open then pop.P.Visible = false end end)
                 end
             end
@@ -5994,7 +6001,7 @@ do
             end
 
             local function Layout2()            -- narrow cards: drop the small buttons instead of drawing them over the time label
-                local w = Row.AbsoluteSize.X / math.max(uiS, 0.1)          -- in design pixels
+                local w = Row.AbsoluteSize.X
                 if w <= 0 then return end
                 local free = w - 36 - (76 + 98)
                 SpB.Visible = free >= 46
@@ -6004,24 +6011,6 @@ do
             end
             api._layout = Layout2
             conns[#conns + 1] = Row:GetPropertyChangedSignal("AbsoluteSize"):Connect(Layout2)
-            -- every size: the bar, the pop-ups and the centre mark scale with the picture (small cards get a small bar that no longer covers the
-            -- picture or overflows, big cards and fullscreen get a bigger one)
-            local function Adapt()
-                local sw, sh = Stage.AbsoluteSize.X, Stage.AbsoluteSize.Y
-                if sw <= 0 or sh <= 0 then return end
-                local sc = math.min(sw / 440, sh / 230)
-                sc = math.clamp(math.floor(sc * 20 + 0.5) / 20, 0.65, 1.6)
-                if sc == uiS then return end
-                uiS = sc
-                CtlScale.Scale = sc
-                Ctl.Size = UDim2.new(1 / sc, 0, 0, 64)
-                for _, pp in ipairs(pops) do pp.sc.Scale = pp.open and sc or 0.85 * sc end
-                if Big.GroupTransparency >= 0.99 then BigScale.Scale = 0.8 * sc end
-                Layout2()
-            end
-            api._adapt = Adapt
-            conns[#conns + 1] = Stage:GetPropertyChangedSignal("AbsoluteSize"):Connect(Adapt)
-            task.defer(Adapt)
 
             -- behaviour ----------------------------------------------------------
             local function Mark()
@@ -6178,7 +6167,7 @@ do
                 if not vid.Playing and Big.GroupTransparency >= 0.99 and vid.Ready and d > 0 and vid.Idx and vid.Idx <= 1 and vid.Time <= 0.01 then
                     -- first frame, never played: leave the big play mark visible like YouTube
                     bigPlay.Visible = true; bigPause.Visible = false
-                    Big.GroupTransparency = 0.05; BigScale.Scale = uiS
+                    Big.GroupTransparency = 0.05; BigScale.Scale = 1
                 end
             end)
             SetVolIcon(true); SpeedLook(); LoopLook(); Mark(); Layout2(); FitLook()
