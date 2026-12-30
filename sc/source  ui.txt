@@ -2203,9 +2203,12 @@ function GGDM:CreateWindow(cfg)
     local ArtHolder = Create("Frame", {Name = "Art", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 500, Parent = LoaderRoot})
     local artLayers = {}
     for i = 1, 2 do
-        artLayers[i] = {a = 0, aspect = nil, since = 0, pan0 = 0, pass = 10, ox = 0, oy = 0, wf = 1.04, hf = 1.04, on = false,
-            img = Create("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1.04, 1.04),
-                BackgroundTransparency = 1, Image = "", ImageTransparency = 1, ScaleType = Enum.ScaleType.Crop, ZIndex = i, Parent = ArtHolder})}
+        local box = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = i, Parent = ArtHolder})
+        artLayers[i] = {a = 0, aspect = nil, since = 0, pan0 = 0, pass = 10, ox = 0, wf = 1, on = false, box = box,
+            -- soft copy of the picture behind it: fills the sides when the picture is narrower than the screen
+            bg = Create("ImageLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ImageTransparency = 1, ScaleType = Enum.ScaleType.Crop, ZIndex = 1, Visible = false, Parent = box}),
+            img = Create("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
+                BackgroundTransparency = 1, Image = "", ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit, ZIndex = 2, Parent = box})}
     end
     local artFront, artIdx, artFading, artNextAt, artBusy = nil, 0, nil, math.huge, false
     local FADE = cfg.LoadingFade or 1.4
@@ -2225,23 +2228,23 @@ function GGDM:CreateWindow(cfg)
         else cb(nil) end
     end
     -- sizes are fractions of the screen (immune to UIScale); the picture is always at least 4% larger than the screen so no edge or seam can show
+    -- The picture always shows its FULL HEIGHT (nothing is cut at the top or bottom). If it is wider than the screen it is panned sideways;
+    -- if it is narrower, it sits in the middle and a soft copy of it fills the sides.
     local function ArtFit(L)
         local W, H = ArtHolder.AbsoluteSize.X, ArtHolder.AbsoluteSize.Y
         if W <= 0 or H <= 0 then return end
         local c = W / H
-        local a = L.aspect
-        if not a then
-            L.img.ScaleType = Enum.ScaleType.Crop; L.wf, L.hf = 1.04, 1.04
+        if not L.aspect then
+            L.img.ScaleType = Enum.ScaleType.Fit; L.img.Size = UDim2.fromScale(1, 1); L.wf, L.ox = 1, 0
+            L.bg.Visible = true
         else
             L.img.ScaleType = Enum.ScaleType.Stretch
-            if a >= c then L.hf = 1.04; L.wf = 1.04 * a / c else L.wf = 1.04; L.hf = 1.04 * c / a end
+            L.wf = L.aspect / c                         -- picture width as a fraction of the screen width at full height
+            L.img.Size = UDim2.fromScale(L.wf, 1)
+            L.ox = L.wf > 1.001 and (L.wf - 1) or 0
+            L.bg.Visible = L.wf < 0.999
         end
-        L.img.Size = UDim2.fromScale(L.wf, L.hf)
-        local ox, oy = L.wf - 1, L.hf - 1
-        L.ox = ox > 0.12 and ox or 0                    -- pans only when there is something to see
-        L.oy = oy > 0.12 and oy or 0
-        local ov = math.max(L.ox, L.oy)
-        L.pass = ov > 0 and math.max(SHOW, ov * (cfg.LoadingPanSeconds or 7)) or SHOW      -- seconds for one sweep
+        L.pass = L.ox > 0 and math.max(SHOW, L.ox * (cfg.LoadingPanSeconds or 7)) or SHOW      -- seconds for one sweep
         L.fitW, L.fitH = W, H
     end
     local function ArtShow(n)
@@ -2252,10 +2255,10 @@ function GGDM:CreateWindow(cfg)
             if not id or not ArtHolder.Parent then artNextAt = os.clock() + 2; return end
             local nx = artFront == 1 and 2 or 1
             local L, old = artLayers[nx], artLayers[artFront or 0]
-            L.img.Image = id
-            L.img.ZIndex, L.aspect, L.a, L.on, L.since = 2, asp, 0, true, os.clock()
+            L.img.Image = id; L.bg.Image = id
+            L.box.ZIndex, L.aspect, L.a, L.on, L.since = 2, asp, 0, true, os.clock()
             L.pan0, L.fitW = os.clock(), nil
-            if old then old.img.ZIndex = 1 end
+            if old then old.box.ZIndex = 1 end
             artFading, artIdx = nx, n
         end)
     end
@@ -2271,8 +2274,7 @@ function GGDM:CreateWindow(cfg)
                 -- camera pan: smooth ease back and forth along the long side
                 local p = 0.5 - 0.5 * math.cos((now - L.pan0) / L.pass * math.pi)
                 local cx = L.ox > 0 and (L.wf / 2 + p * (1 - L.wf)) or 0.5
-                local cy = L.oy > 0 and (L.hf / 2 + p * (1 - L.hf)) or 0.5
-                L.img.Position = UDim2.fromScale(cx, cy)
+                L.img.Position = UDim2.fromScale(cx, 0.5)
             end
         end
         if artFading then
@@ -2280,12 +2282,13 @@ function GGDM:CreateWindow(cfg)
             L.a = math.min(1, L.a + dt / FADE)
             local e = L.a * L.a * (3 - 2 * L.a)
             L.img.ImageTransparency = 1 - e
+            L.bg.ImageTransparency = 1 - e * 0.4
             if L.a >= 1 then                                           -- the new picture is fully opaque: the old one can go
                 local old = artLayers[artFront or 0]
-                if old and artFront ~= artFading then old.on = false; old.img.ImageTransparency = 1; old.img.Image = "" end
+                if old and artFront ~= artFading then old.on = false; old.img.ImageTransparency = 1; old.img.Image = ""; old.bg.ImageTransparency = 1; old.bg.Image = "" end
                 artFront, artFading = artFading, nil
                 local Lf = artLayers[artFront]
-                local pan = Lf.ox > 0 or Lf.oy > 0
+                local pan = Lf.ox > 0
                 artNextAt = #artList > 1 and (now + (pan and math.min(Lf.pass, math.max(SHOW, 12)) or SHOW)) or math.huge
             end
         elseif #artList > 1 and now >= artNextAt and not artBusy then
