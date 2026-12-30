@@ -859,6 +859,25 @@ end
 -- src: asset id (number/numeric string), rbxassetid://..., raw link https://..., or a file path in the executor workspace
 -- cb(image) is called with a string usable as ImageLabel.Image (or nil if it could not be loaded)
 local ImgCache = {}
+-- ===== cache health =====
+-- Every picture that comes from a link is checked: PNG must end with IEND, JPEG with FFD9, WEBP must have all the bytes its header
+-- promises. A half-written / half-downloaded / html-error file is deleted and fetched again instead of being shown as a black picture.
+GGDM.CacheVerify = true
+local CacheOk = {}
+local CacheLog = {}
+function GGDM.CacheLog() return CacheLog end
+local function CacheLogAdd(m) CacheLog[#CacheLog + 1] = m; if #CacheLog > 20 then table.remove(CacheLog, 1) end; warn("[GGDM] cache: " .. m) end
+local function ImgKind(b)
+    if type(b) ~= "string" or #b < 24 then return nil end
+    if b:sub(1, 8) == "\137PNG\r\n\26\n" then return "png", b:sub(-12):sub(5, 8) == "IEND" end
+    if b:sub(1, 2) == "\255\216" then return "jpg", b:sub(-64):find("\255\217", 1, true) ~= nil end
+    if b:sub(1, 4) == "RIFF" and b:sub(9, 12) == "WEBP" then
+        local n = b:byte(5) + b:byte(6) * 256 + b:byte(7) * 65536 + b:byte(8) * 16777216
+        return "webp", #b >= n + 8
+    end
+    return nil
+end
+function GGDM._ImgKind(b) return ImgKind(b) end
 -- GGDM.VideoDebug = true  (or Debug = true on a video) shows an overlay that says WHICH job caused each hitch
 local ProfEv = {}
 function GGDM._Prof(name, ms) ProfEv[#ProfEv + 1] = {os.clock(), name, ms or 0}; if #ProfEv > 40 then table.remove(ProfEv, 1) end end
@@ -879,19 +898,55 @@ function GGDM.ResolveImage(src, cb)
             end
             FS.MakeFolder("GGDM")
             FS.MakeFolder("GGDM/cache")
-            local path = "GGDM/cache/img_" .. Djb(src) .. "." .. (src:lower():match("%.(jpe?g)") and "jpg" or "png")
-            if not FS.Exists(path) then
-                local body = HttpGetRaw(src)
-                if not body or #body < 16 or body:sub(1, 1) == "<" then
+            local h = Djb(src)
+            local found
+            for _, ext in ipairs({"png", "jpg", "webp"}) do                  -- a cached file is only trusted when it is a complete picture
+                local p = "GGDM/cache/img2_" .. h .. "." .. ext
+                if FS.Exists(p) then
+                    local okf = true
+                    if GGDM.CacheVerify ~= false and not CacheOk[p] then
+                        local body = FS.Read(p)
+                        local kind, whole = ImgKind(body or "")
+                        okf = kind ~= nil and whole
+                        if not okf then
+                            CacheLogAdd("bad cached file removed (" .. (body and #body or 0) .. " bytes): " .. p)
+                            FS.Delete(p)
+                        end
+                    end
+                    if okf then found = p; CacheOk[p] = true; break end
+                end
+            end
+            if not found then
+                local body, kind, loose, looseKind
+                for try = 1, 3 do
+                    body = HttpGetRaw(src)
+                    local k, whole = ImgKind(body or "")
+                    if k and whole then kind = k; break end
+                    if k then loose, looseKind = body, k end            -- looks like a picture but the ending is odd: last resort
+                    CacheLogAdd("download " .. try .. "/3 was not a complete picture (" .. (body and #body or 0) .. " bytes): " .. src)
+                    body = nil
+                    if try < 3 then task.wait(1.2) end
+                end
+                if not body and loose then body, kind = loose, looseKind end
+                if not body then
                     warn("[GGDM] failed to load image: " .. src)
                     return cb(nil)
                 end
+                local p = "GGDM/cache/img2_" .. h .. "." .. kind
                 local t0 = os.clock()
-                FS.Write(path, body)
+                for try = 1, 2 do
+                    FS.Write(p, body)
+                    local back = FS.Read(p)
+                    if back and #back == #body then found = p; break end
+                    CacheLogAdd("write check failed (" .. (back and #back or 0) .. "/" .. #body .. " bytes): " .. p)
+                    FS.Delete(p)
+                end
                 GGDM._Prof("writefile " .. math.floor(#body / 1024) .. "KB", (os.clock() - t0) * 1000)
+                if not found then return cb(nil) end
+                CacheOk[found] = true
             end
             local t1 = os.clock()
-            local ok, asset = pcall(getcustomasset, path)
+            local ok, asset = pcall(getcustomasset, found)
             GGDM._Prof("getcustomasset", (os.clock() - t1) * 1000)
             if ok and asset then ImgCache[src] = asset; cb(asset) else cb(nil) end
         end)
@@ -965,10 +1020,80 @@ function GGDM.ResolveAudio(src, cb)
                 return cb(nil)
             end
             FS.Write(path, body)
+            local back = FS.Read(path)
+            if not back or #back ~= #body then                 -- the file on disk is not what we downloaded: write it once more
+                FS.Delete(path); FS.Write(path, body)
+                back = FS.Read(path)
+                if not back or #back ~= #body then CacheLogAdd("audio write check failed: " .. path); FS.Delete(path); return cb(nil) end
+            end
+        else
+            local back = GGDM.CacheVerify ~= false and not CacheOk[path] and FS.Read(path)
+            if back ~= false and (not back or #back < 64 or back:sub(1, 1) == "<") then
+                CacheLogAdd("bad cached audio removed: " .. path); FS.Delete(path)
+                return GGDM.ResolveAudio(src, cb)
+            end
+            CacheOk[path] = true
         end
         local ok, asset = pcall(getcustomasset, path)
         if ok and asset then AudCache[v] = asset; cb(asset) else cb(nil) end
     end)
+end
+
+-- ===== cache tools =====
+-- GGDM.CacheInfo(cb) -> cb({images = n, audio = n, bytes = n, files = n})   (reads the file sizes in the background)
+function GGDM.CacheInfo(cb)
+    task.spawn(function()
+        local out = {images = 0, audio = 0, bytes = 0, files = 0}
+        if FS.Supported() then
+            for _, n in ipairs(FS.List("GGDM/cache")) do
+                out.files = out.files + 1
+                if n:match("^img") then out.images = out.images + 1 elseif n:match("^aud") then out.audio = out.audio + 1 end
+                local b = FS.Read("GGDM/cache/" .. n)
+                if b then out.bytes = out.bytes + #b end
+            end
+        end
+        cb(out)
+    end)
+end
+-- GGDM.ClearCache("image" | "audio" | "all") -> number of files deleted (also forgets the in-memory asset ids)
+function GGDM.ClearCache(kind)
+    kind = tostring(kind or "all"):lower()
+    local n = 0
+    local wantI = kind == "all" or kind == "image" or kind == "images"
+    local wantA = kind == "all" or kind == "audio" or kind == "sound"
+    if wantI then for k in pairs(ImgCache) do ImgCache[k] = nil end end
+    if wantA then for k in pairs(AudCache) do AudCache[k] = nil end end
+    for p in pairs(CacheOk) do CacheOk[p] = nil end
+    if FS.Supported() then
+        for _, f in ipairs(FS.List("GGDM/cache")) do
+            if (wantI and f:match("^img")) or (wantA and f:match("^aud")) then FS.Delete("GGDM/cache/" .. f); n = n + 1 end
+        end
+    end
+    return n
+end
+-- GGDM.Recache(links) : deletes the cached files of these links (image or audio) so they are downloaded again
+function GGDM.Recache(links)
+    if type(links) == "string" then links = {links} end
+    local n = 0
+    for _, l in ipairs(links or {}) do
+        if type(l) == "string" and l:match("^https?://") then
+            ImgCache[l] = nil; AudCache[l] = nil
+            local h = Djb(l)
+            for _, ext in ipairs({"png", "jpg", "webp"}) do
+                local p = "GGDM/cache/img2_" .. h .. "." .. ext
+                CacheOk[p] = nil
+                if FS.Exists(p) then FS.Delete(p); n = n + 1 end
+            end
+            for _, ext in ipairs({"png", "jpg"}) do                      -- files of older versions
+                local p = "GGDM/cache/img_" .. h .. "." .. ext
+                if FS.Exists(p) then FS.Delete(p) end
+            end
+            local ap = GGDM.AudioCachePath(l)
+            CacheOk[ap] = nil
+            if FS.Exists(ap) then FS.Delete(ap); n = n + 1 end
+        end
+    end
+    return n
 end
 
 -- Title / creator of an uploaded asset (cached); cb(nil) when it cannot be fetched
@@ -5551,8 +5676,13 @@ do
                 warn("[GGDM] video: Image needs Frames, Columns, FrameWidth and FrameHeight")
             end
         end
+        local gen = 0
+        local Start
+        Start = function()
+        local myGen = gen
+        local function Stale() return destroyed or myGen ~= gen end
         VID.Load(src, function(d, err)
-            if destroyed then return end
+            if Stale() then return end
             if not d then
                 Msg.Text = "Video failed to load"
                 warn("[GGDM] video: " .. tostring(err))
@@ -5571,7 +5701,7 @@ do
             local done = false
             task.delay(8, function() if not done then done = true; Begin() end end)       -- never wait forever for the sound
             GGDM.ResolveAudio(tostring(soundSrc), function(id)
-                if destroyed then return end
+                if Stale() then return end
                 if id then
                     snd = Create("Sound", {Name = "GGDM_VideoSound", SoundId = id, Volume = v.Volume, Looped = false, Parent = SoundService})
                     sndReady = true
@@ -5603,7 +5733,7 @@ do
                 local function Try()
                     tries = tries + 1
                     GGDM.ResolveImage(UrlOf(i), function(img)
-                        if destroyed then return end
+                        if Stale() then return end
                         if not img and tries < 3 then task.delay(1.5, Try) return end
                         loadingS[i] = nil
                         if img then
@@ -5676,6 +5806,45 @@ do
                 end)
             end
         end)
+        end
+        Start()
+        -- v:CacheLinks(): every link this clip downloads (sheets, sound, json)
+        function v:CacheLinks()
+            local links = {}
+            if data and type(data.sheets) == "table" then
+                local base = data.base or cfg.Base or (type(cfg.Json) == "string" and cfg.Json:match("^(https?://.*/)")) or ""
+                for _, u in ipairs(data.sheets) do
+                    u = tostring(u)
+                    if not u:match("^https?://") and not u:match("^rbx") and not u:match("^%d+$") then u = base .. u end
+                    links[#links + 1] = u
+                end
+            end
+            local snk = cfg.Sound
+            if snk == nil and data then snk = data.snd end
+            if type(snk) == "string" then links[#links + 1] = snk end
+            if type(src) == "string" and src:match("^https?://") then links[#links + 1] = src end
+            return links
+        end
+        -- v:Reload(): forget this clip's cached files (pictures, json, sound), download everything again and start from the beginning
+        function v:Reload()
+            if destroyed then return end
+            gen = gen + 1
+            local links = self:CacheLinks()
+            if type(src) == "string" then Cache[src] = nil end
+            local removed = GGDM.Recache(links)
+            self.Playing = false; self.Ready = false; self.Time = 0; self.Idx = 0
+            if snd then pcall(function() snd:Stop(); snd:Destroy() end); snd = nil end
+            sndReady = false
+            for _, l in pairs(sheets) do pcall(function() l:Destroy() end) end
+            sheets, sheetRows, curSheet = {}, {}, nil
+            if ghost then pcall(function() ghost:Destroy() end); ghost = nil end
+            bufSheet, resumeSnd, wantIdx, winSi, streamWindow, streamLoad, streamFailed = nil, false, nil, nil, nil, nil, nil
+            for i = 1, #pool do pool[i].Visible = false end
+            curZ = 0
+            Msg.Text = "Loading..."; Msg.Visible = true
+            Start()
+            return removed
+        end
         return v
     end
 
@@ -6000,6 +6169,80 @@ do
                 for _, r in ipairs(spRows) do Tween(r.dot, 0.15, {BackgroundTransparency = math.abs(r.sp - cur) < 0.01 and 0 or 1}) end
             end
 
+            -- cache box: re-cache this video, clear the image / audio cache, check files, download everything now
+            local CcB = Pill(184, 50, "cache")
+            local CcPop = MakePop(252, 252, CcB)
+            local CcScroll = Create("ScrollingFrame", {BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(),
+                AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3, ZIndex = 131, Parent = CcPop.P}, {Pad(6, 6, 6, 6), VList(2)})
+            local ccN = 0
+            local function CcRow(text, fn, h)
+                ccN = ccN + 1
+                local b = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = W1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, h or 28),
+                    LayoutOrder = ccN, ZIndex = 132, Parent = CcScroll}, {Corner(7)})
+                local l = Label({Text = text, Font = Fonts.Mono, TextSize = 12, TextColor3 = W1, TextTruncate = TRUNC, Position = UDim2.fromOffset(8, 0),
+                    Size = UDim2.new(1, -16, 1, 0), TextXAlignment = LEFT, ZIndex = 133, Parent = b})
+                if fn then
+                    b.MouseEnter:Connect(function() Tween(b, 0.1, {BackgroundTransparency = 0.88}) end)
+                    b.MouseLeave:Connect(function() Tween(b, 0.15, {BackgroundTransparency = 1}) end)
+                    b.MouseButton1Click:Connect(function() Poke(); Sfx("Click"); fn(l, b) end)
+                else
+                    l.TextTransparency = 0.35
+                end
+                return b, l
+            end
+            local _, ccInfo = CcRow("cache: ...", nil, 22)
+            local _, ccStat = CcRow("ready", nil, 22)
+            local function CcSay(t) ccStat.Text = t end
+            CcRow("Re-cache this video", function()
+                local n = vid:Reload() or 0
+                CcSay("removed " .. n .. " file(s), downloading again")
+                task.delay(0.5, function() SetPop(CcPop, false) end)
+            end)
+            local dlBusy = false
+            CcRow("Download everything now", function()
+                if dlBusy then return end
+                local links = vid:CacheLinks()
+                if #links == 0 then return CcSay("nothing to download") end
+                dlBusy = true
+                task.spawn(function()
+                    local bad = 0
+                    for i, u in ipairs(links) do
+                        if not Card.Parent then return end
+                        CcSay("downloading " .. i .. "/" .. #links)
+                        local done, okk = false, false
+                        if u:lower():match("%.mp3") or u:lower():match("%.ogg") or u:lower():match("%.wav") or u:lower():match("%.flac") then
+                            GGDM.ResolveAudio(u, function(id) okk = id ~= nil; done = true end)
+                        elseif u:lower():match("%.json") then okk = true; done = true
+                        else GGDM.ResolveImage(u, function(id) okk = id ~= nil; done = true end) end
+                        local t = 0
+                        while not done and t < 60 do t = t + 0.1; task.wait(0.1) end
+                        if not okk then bad = bad + 1 end
+                    end
+                    dlBusy = false
+                    CcSay(bad == 0 and ("all " .. #links .. " files are ready") or (bad .. " file(s) failed, try again"))
+                end)
+            end)
+            CcRow("Clear image cache", function() CcSay("deleted " .. GGDM.ClearCache("image") .. " image file(s)") end)
+            CcRow("Clear audio cache", function() CcSay("deleted " .. GGDM.ClearCache("audio") .. " audio file(s)") end)
+            CcRow("Clear ALL cache + reload", function()
+                local n = GGDM.ClearCache("all"); vid:Reload()
+                CcSay("deleted " .. n .. " file(s), reloading")
+                task.delay(0.5, function() SetPop(CcPop, false) end)
+            end)
+            local _, vfL = CcRow("", function(l) GGDM.CacheVerify = GGDM.CacheVerify == false; l.Text = "Check files: " .. (GGDM.CacheVerify ~= false and "ON" or "OFF") end)
+            vfL.Text = "Check files: " .. (GGDM.CacheVerify ~= false and "ON" or "OFF")
+            local _, dbL = CcRow("", function(l) GGDM.VideoDebug = not GGDM.VideoDebug; l.Text = "Debug overlay: " .. (GGDM.VideoDebug and "ON" or "OFF") end)
+            dbL.Text = "Debug overlay: " .. (GGDM.VideoDebug and "ON" or "OFF")
+            CcPop.onOpen = function()
+                CcPop.P.Size = UDim2.fromOffset(252, math.clamp(Stage.AbsoluteSize.Y - 76, 110, 252))
+                local lg = GGDM.CacheLog()
+                if #lg > 0 then CcSay("last problem: " .. lg[#lg]) end
+                GGDM.CacheInfo(function(i) if CcPop.open then ccInfo.Text = string.format("cache: %d img, %d audio, %.1f MB", i.images, i.audio, i.bytes / 1048576) end end)
+            end
+            function api:Recache() return vid:Reload() end
+            function api:ShowCache(on) ClosePops(CcPop); if on == nil then on = not CcPop.open end; SetPop(CcPop, on and true or false) end
+            CcB.MouseButton1Click:Connect(function() Poke(); Sfx("Click"); ClosePops(CcPop); SetPop(CcPop, not CcPop.open) end)
+
             local function Layout2()            -- narrow cards: drop the small buttons instead of drawing them over the time label
                 local w = Row.AbsoluteSize.X
                 if w <= 0 then return end
@@ -6007,6 +6250,7 @@ do
                 SpB.Visible = free >= 46
                 LpB.Visible = free >= 46 + 50
                 FtB.Visible = free >= 46 + 100
+                CcB.Visible = free >= 46 + 150
                 TimeL.Visible = w >= 150
             end
             api._layout = Layout2
