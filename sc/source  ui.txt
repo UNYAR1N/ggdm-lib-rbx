@@ -2186,12 +2186,11 @@ function GGDM:CreateWindow(cfg)
     Create("Frame", {Position = UDim2.fromOffset(34, 94), Size = UDim2.fromOffset(44, 3), BackgroundColor3 = Bright, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(2)})
     -- bar along the bottom
     local LTrack = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 28, 1, -58), Size = UDim2.new(1, -56, 0, 6),
-        BackgroundColor3 = Color3.fromRGB(26, 32, 54), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(3)})
+        BackgroundColor3 = Color3.fromRGB(26, 32, 54), BackgroundTransparency = 0.1, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(3)})
+    Create("UIStroke", {Color = Color3.fromRGB(190, 210, 255), Transparency = 0.75, Thickness = 1, Parent = LTrack})
     local LClip = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 504, Parent = LTrack}, {Corner(3)})
     local LFill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 504, Parent = LClip},
         {Corner(3), Grad({Theme.Accent, Bright}, 0)})
-    local LShine = Create("Frame", {Size = UDim2.fromOffset(120, 6), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.6,
-        BorderSizePixel = 0, ZIndex = 505, Parent = LFill}, {Create("UIGradient", {Transparency = NS({{0, 1}, {0.5, 0}, {1, 1}})})})
     local LoaderStatus = Label({Text = Tr("PREPARING"), NoTr = true, Font = Fonts.Mono, TextSize = 14, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = LEFT,
         AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 30, 1, -34), Size = UDim2.new(0.7, -30, 0, 18), ZIndex = 503, Parent = Safe})
     local LoaderStage = Label({Text = "", NoTr = true, Font = Fonts.Mono, TextSize = 13, TextColor3 = Color3.fromRGB(200, 212, 240), TextXAlignment = RIGHT,
@@ -2225,7 +2224,6 @@ function GGDM:CreateWindow(cfg)
         shown = math.max(shown, Damp(shown, goal, 5, dt))        -- the bar never goes backwards when more things to load are found
         local p = math.clamp(shown, 0, 1)
         LFill.Size = UDim2.fromScale(p, 1)
-        LShine.Position = UDim2.new(1, -120 + ((t * 0.7) % 1.6 - 0.3) * 150, 0, 0)
         local st = 1
         for i, d in ipairs(STAGES) do if p >= d[1] then st = i end end
         if st ~= stage then stage = st; LoaderStage.Text = Tr(STAGES[st][2]) end
