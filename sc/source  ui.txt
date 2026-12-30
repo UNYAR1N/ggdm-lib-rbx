@@ -5805,8 +5805,10 @@ do
                         end
                         local list = {}
                         for _, lab2 in pairs(sheets) do list[#list + 1] = lab2 end
-                        pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end)
-                        if not destroyed then Audio() end
+                        -- never wait for PreloadAsync here: for local (custom asset) pictures it can take very long or never return,
+                        -- which left the player on "Loading images N/N" forever. It runs in the background; the picture starts now.
+                        task.spawn(function() pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end) end)
+                        if not Stale() then Msg.Text = soundSrc and soundSrc ~= "" and "Loading sound..." or "Starting..."; Audio() end
                     end
                 end)
             end
