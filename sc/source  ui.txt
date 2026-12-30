@@ -1526,8 +1526,8 @@ function GGDM:CreateWindow(cfg)
     local TopBar = Create("Frame", {Size = UDim2.new(1, 0, 0, TOP), BackgroundColor3 = Theme.Surface,
         BackgroundTransparency = 0.08 + self.WinAlpha * 0.8, BorderSizePixel = 0, ZIndex = 20, Parent = Root})
     self.TopBar = TopBar
-    local TopLine = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
-        Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = Theme.White, BorderSizePixel = 0, Parent = TopBar})
+    local TopLine = Create("Frame", {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0),
+        Size = UDim2.new(1, -28, 0, 2), BackgroundColor3 = Theme.White, BorderSizePixel = 0, Parent = TopBar}, {Corner(1)})
     local TopLineGrad = Grad({Theme.AccentDark, Theme.Accent2, Theme.AccentDark}, 0, NS({{0, 1}, {0.5, 0}, {1, 1}}))
     TopLineGrad.Parent = TopLine
 
@@ -1545,7 +1545,7 @@ function GGDM:CreateWindow(cfg)
         Position = UDim2.fromOffset(74, 35), Size = UDim2.fromOffset(260, 14), Parent = TopBar})
     for i, col in ipairs({Theme.AccentDark, Theme.Accent, Theme.Accent2, Theme.AccentLight}) do
         Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 330 + (i - 1) * 16, 0.5, 0),
-            Size = UDim2.fromOffset(7, 50), Rotation = 28, BackgroundColor3 = col, BorderSizePixel = 0, Parent = TopBar})
+            Size = UDim2.fromOffset(7, 50), Rotation = 28, BackgroundColor3 = col, BorderSizePixel = 0, Parent = TopBar}, {Corner(3.5)})
     end
 
     -- row for extra buttons (Window:CreateTopbarButton) and for tags (Window:Tag)
@@ -2113,7 +2113,7 @@ function GGDM:CreateWindow(cfg)
     self.StarLayer.Visible = true   -- warm-up: render the backdrop during loading (still transparent) to avoid a first-open hitch
     -- the loader is one CanvasGroup: it fades out as a whole (border/background), then the window opens
     local LoaderRoot = Create("CanvasGroup", {Position = UDim2.fromOffset(-100, -100), Size = UDim2.new(1, 200, 1, 200),
-        BackgroundColor3 = Color3.fromRGB(9, 9, 15), BackgroundTransparency = 0.03, BorderSizePixel = 0, GroupTransparency = 1,
+        BackgroundColor3 = Color3.fromRGB(8, 10, 18), BackgroundTransparency = 0, BorderSizePixel = 0, GroupTransparency = 1,
         ZIndex = 500, Active = true, Parent = Gui})
     -- the loader uses fixed light-on-dark colours so it stays readable with ANY accent colour; only the glows follow the accent
     local ah, as_ = Color3.toHSV(Theme.Accent)
@@ -2135,7 +2135,7 @@ function GGDM:CreateWindow(cfg)
     -- "Loading ... [n/total] 18.73 %" on the left and the stage on the right. cfg.LoadingImage = the key art (asset id or link),
     -- cfg.LoadingTouchToStart = true waits for a click on a "TOUCH TO START" band when everything is ready.
     local shotSrc = cfg.LoadingImage or cfg.LoaderImage or GGDM.LoadingImage
-    local Art = Create("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1.08, 1.08),
+    local Art = Create("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
         BackgroundTransparency = 1, Image = "", ImageTransparency = 1, ScaleType = Enum.ScaleType.Crop, ZIndex = 500, Parent = LoaderRoot})
     if shotSrc and shotSrc ~= "" then
         local function SetArt(id) if id and Art.Parent then Art.Image = id; Tween(Art, 0.8, {ImageTransparency = 0}, QUAD) end end
@@ -2151,32 +2151,24 @@ function GGDM:CreateWindow(cfg)
     -- everything below lives in the visible screen area (LoaderRoot is 100px larger on every side)
     local Safe = Create("Frame", {Position = UDim2.fromOffset(100, 100), Size = UDim2.new(1, -200, 1, -200), BackgroundTransparency = 1, ZIndex = 502, Parent = LoaderRoot})
     local Loader = Safe
-    local LoaderScale = Create("UIScale", {Scale = 0.985, Parent = Safe})
     -- title top-left with a slanted accent
-    Create("Frame", {Position = UDim2.fromOffset(30, 30), Size = UDim2.fromOffset(4, 58), BackgroundColor3 = Bright, BorderSizePixel = 0, Rotation = 12, ZIndex = 503, Parent = Safe}, {Round()})
     self._LoaderTitle = Label({Text = tostring(self.Title), NoTr = true, Font = Fonts.Title, TextSize = 40, TextXAlignment = LEFT,
         TextColor3 = Color3.new(1, 1, 1), TextTruncate = TRUNC, ZIndex = 503, TextTransparency = 1,
-        Position = UDim2.fromOffset(48, 24), Size = UDim2.new(0.7, 0, 0, 46), Parent = Safe})
+        Position = UDim2.fromOffset(32, 26), Size = UDim2.new(0.7, 0, 0, 46), Parent = Safe})
     local LSub = Label({Text = string.upper(self.SubTitle), NoTr = true, Font = Fonts.Mono, TextSize = 12, TextColor3 = Bright, TextXAlignment = LEFT,
-        Position = UDim2.fromOffset(50, 68), Size = UDim2.new(0.7, 0, 0, 16), ZIndex = 503, TextTransparency = 1, Parent = Safe})
+        Position = UDim2.fromOffset(34, 70), Size = UDim2.new(0.7, 0, 0, 16), ZIndex = 503, TextTransparency = 1, Parent = Safe})
+    Create("Frame", {Position = UDim2.fromOffset(34, 94), Size = UDim2.fromOffset(44, 3), BackgroundColor3 = Bright, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(2)})
     -- bar along the bottom
-    local LTrack = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 28, 1, -58), Size = UDim2.new(1, -56, 0, 4),
-        BackgroundColor3 = Color3.fromRGB(20, 26, 44), BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = 503, Parent = Safe})
+    local LTrack = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 28, 1, -58), Size = UDim2.new(1, -56, 0, 6),
+        BackgroundColor3 = Color3.fromRGB(26, 32, 54), BackgroundTransparency = 0.1, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(3)})
     Create("UIStroke", {Color = Color3.fromRGB(190, 210, 255), Transparency = 0.75, Thickness = 1, Parent = LTrack})
-    local LClip = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 504, Parent = LTrack})
+    local LClip = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 504, Parent = LTrack}, {Corner(3)})
     local LFill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 504, Parent = LClip},
-        {Grad({Theme.Accent, Bright}, 0)})
-    local LShine = Create("Frame", {Size = UDim2.fromOffset(120, 4), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.4,
+        {Corner(3), Grad({Theme.Accent, Bright}, 0)})
+    local LShine = Create("Frame", {Size = UDim2.fromOffset(120, 6), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.6,
         BorderSizePixel = 0, ZIndex = 505, Parent = LFill}, {Create("UIGradient", {Transparency = NS({{0, 1}, {0.5, 0}, {1, 1}})})})
-    local LHead = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(18, 18),
-        BackgroundColor3 = Bright, BackgroundTransparency = 0.8, BorderSizePixel = 0, ZIndex = 504, Parent = LTrack}, {Round()})
-    -- small spinning ring + status text (left), stage (right)
-    local Ring = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 30, 1, -34), Size = UDim2.fromOffset(16, 16),
-        BackgroundTransparency = 1, ZIndex = 503, Parent = Safe}, {Round()})
-    local RingStroke = Create("UIStroke", {Color = Bright, Thickness = 2.5, Parent = Ring})
-    local RingGrad = Create("UIGradient", {Transparency = NS({{0, 0}, {0.45, 0.1}, {0.5, 1}, {1, 1}}), Parent = RingStroke})
     local LoaderStatus = Label({Text = Tr("PREPARING"), NoTr = true, Font = Fonts.Mono, TextSize = 14, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = LEFT,
-        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 56, 1, -34), Size = UDim2.new(0.7, -56, 0, 18), ZIndex = 503, Parent = Safe})
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 30, 1, -34), Size = UDim2.new(0.7, -30, 0, 18), ZIndex = 503, Parent = Safe})
     local LoaderStage = Label({Text = "", NoTr = true, Font = Fonts.Mono, TextSize = 13, TextColor3 = Color3.fromRGB(200, 212, 240), TextXAlignment = RIGHT,
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -30, 1, -34), Size = UDim2.new(0.3, 0, 0, 18), ZIndex = 503, Parent = Safe})
     -- "TOUCH TO START" band (only with cfg.LoadingTouchToStart)
@@ -2189,36 +2181,30 @@ function GGDM:CreateWindow(cfg)
     LoaderRoot:SetAttribute("GGDM_NoTheme", true)
     for _, d in ipairs(LoaderRoot:GetDescendants()) do d:SetAttribute("GGDM_NoTheme", true) end
     Tween(LoaderRoot, 0.4, {GroupTransparency = 0})
-    Tween(LoaderScale, 1.0, {Scale = 1}, QUAD)
     Tween(self._LoaderTitle, 0.8, {TextTransparency = 0}, QUAD)
     task.delay(0.15, function() Tween(LSub, 0.8, {TextTransparency = 0}, QUAD) end)
     local loaderConn
     local shown, target = 0, 0                       -- shown = what the bar draws, target = real loading progress (0..1)
     local cn, ct = 0, 0
     local t0, stage = os.clock(), 0
-    local MINTIME = 2.2                              -- the bar always takes at least this long: a cached start is a clean 0 -> 100%, never a flash
+    local MINTIME = 5.5                              -- the bar always takes at least this long: a cached start is a clean 0 -> 100%, never a flash
     local STAGES = {{0, "PREPARING"}, {0.25, "LOADING ASSETS"}, {0.78, "BUILDING INTERFACE"}, {0.97, "READY"}}
     local touchWait = false
     loaderConn = RunService.RenderStepped:Connect(function(dt)
         if self.Destroyed then loaderConn:Disconnect(); return end
         local t = os.clock()
         local el = t - t0
-        local tp = 1 - (1 - math.clamp(el / MINTIME, 0, 1)) ^ 2.2         -- eased time progress
+        local x = math.clamp(el / MINTIME, 0, 1)
+        local tp = x * x * (3 - 2 * x)                                       -- smooth start and finish
         local goal = math.min(tp, 0.1 + 0.9 * target)                       -- never ahead of what is really loaded
-        shown = Damp(shown, goal, 8, dt)
+        shown = Damp(shown, goal, 5, dt)
         local p = math.clamp(shown, 0, 1)
         LFill.Size = UDim2.fromScale(p, 1)
-        LHead.Position = UDim2.new(p, 0, 0.5, 0)
-        LHead.BackgroundTransparency = 0.78 + math.sin(t * 5) * 0.06
         LShine.Position = UDim2.new(1, -120 + ((t * 0.7) % 1.6 - 0.3) * 150, 0, 0)
-        RingGrad.Rotation = (t * 360) % 360
         local st = 1
         for i, d in ipairs(STAGES) do if p >= d[1] then st = i end end
         if st ~= stage then stage = st; LoaderStage.Text = Tr(STAGES[st][2]) end
         LoaderStatus.Text = Tr(st == 4 and "Ready." or "Loading in progress.") .. "  [" .. cn .. "/" .. ct .. "]  " .. string.format("%.2f", p * 100) .. " %"
-        Glow1.Position = UDim2.fromScale(0.3 + math.sin(t * 0.4) * 0.04, 0.35 + math.cos(t * 0.3) * 0.04)
-        Glow2.Position = UDim2.fromScale(0.72 + math.cos(t * 0.35) * 0.04, 0.68 + math.sin(t * 0.3) * 0.04)
-        Art.Position = UDim2.fromScale(0.5 + math.sin(el * 0.12) * 0.012, 0.5 + math.cos(el * 0.1) * 0.01)     -- very slow drift
         if touchWait then Touch.BackgroundTransparency = 0.05 + (math.sin(t * 3) * 0.5 + 0.5) * 0.35 end
     end)
     function self:_LoaderSet(n, total)
@@ -2245,9 +2231,8 @@ function GGDM:CreateWindow(cfg)
             self:_LoaderSet(1, 1)
             local w = 0
             while not self.Destroyed and w < 8 and self:_LoaderProgress() < 0.995 do w = w + 0.05; task.wait(0.05) end      -- the bar always finishes
-            task.wait(0.4)
+            task.wait(0.8)
             self:_LoaderTouch()
-            Tween(LoaderScale, 0.35, {Scale = 1.04}, QUAD)
             Tween(LoaderRoot, 0.35, {GroupTransparency = 1}, QUAD)
             task.wait(0.4)                       -- wait for the loader to fully disappear before opening the window, so no border pokes through
             loaderConn:Disconnect()
@@ -8220,7 +8205,7 @@ function Win:Dialog(cfg)
     for k = 1, 3 do
         Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -110 + k * 14, 0.5, 0),
             Size = UDim2.fromOffset(6, 34), Rotation = 25, BackgroundColor3 = Theme.White, BackgroundTransparency = 0.82,
-            BorderSizePixel = 0, Parent = Bar})
+            BorderSizePixel = 0, Parent = Bar}, {Corner(3)})
     end
     Label({Text = cfg.Title or "Dialog", Font = Fonts.Title, TextSize = 17, TextColor3 = Theme.White,
         Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -70, 1, 0), Parent = Bar})
