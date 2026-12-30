@@ -2186,8 +2186,7 @@ function GGDM:CreateWindow(cfg)
     Create("Frame", {Position = UDim2.fromOffset(34, 94), Size = UDim2.fromOffset(44, 3), BackgroundColor3 = Bright, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(2)})
     -- bar along the bottom
     local LTrack = Create("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 28, 1, -58), Size = UDim2.new(1, -56, 0, 6),
-        BackgroundColor3 = Color3.fromRGB(26, 32, 54), BackgroundTransparency = 0.1, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(3)})
-    Create("UIStroke", {Color = Color3.fromRGB(190, 210, 255), Transparency = 0.75, Thickness = 1, Parent = LTrack})
+        BackgroundColor3 = Color3.fromRGB(26, 32, 54), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 503, Parent = Safe}, {Corner(3)})
     local LClip = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 504, Parent = LTrack}, {Corner(3)})
     local LFill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 504, Parent = LClip},
         {Corner(3), Grad({Theme.Accent, Bright}, 0)})
