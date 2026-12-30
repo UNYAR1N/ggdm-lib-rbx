@@ -883,6 +883,20 @@ local function HttpGetRaw(url)
     if ok and type(body) == "string" then return body end
 end
 
+-- like HttpGetRaw but also gives the status code and the response headers (used to ask the server "did this picture change?")
+local function HttpRaw(url, headers)
+    local req = (typeof(request) == "function" and request) or (typeof(http_request) == "function" and http_request)
+        or (typeof(syn) == "table" and syn.request) or nil
+    if not req then return nil end
+    local ok, res = pcall(req, {Url = url, Method = "GET", Headers = headers})
+    if ok and type(res) == "table" then return res.StatusCode or 200, res.Body, res.Headers end
+end
+local function Hdr(h, name)
+    if type(h) ~= "table" then return nil end
+    name = name:lower()
+    for k, v in pairs(h) do if tostring(k):lower() == name then return tostring(v) end end
+end
+
 local function Djb(s)
     local h = 5381
     for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
@@ -892,6 +906,7 @@ end
 -- src: asset id (number/numeric string), rbxassetid://..., raw link https://..., or a file path in the executor workspace
 -- cb(image) is called with a string usable as ImageLabel.Image (or nil if it could not be loaded)
 local ImgCache = {}
+local Revalidated = {}
 -- ===== cache health =====
 -- Every picture that comes from a link is checked: PNG must end with IEND, JPEG with FFD9, WEBP must have all the bytes its header
 -- promises. A half-written / half-downloaded / html-error file is deleted and fetched again instead of being shown as a black picture.
@@ -960,10 +975,21 @@ function GGDM.ResolveImage(src, cb)
             end
             FS.MakeFolder("GGDM")
             FS.MakeFolder("GGDM/cache")
+            local HS = game:GetService("HttpService")
             local h = Djb(src)
+            local metaPath = "GGDM/cache/img2_" .. h .. ".meta"
+            local meta
+            if FS.Exists(metaPath) then
+                local okm, m = pcall(function() return HS:JSONDecode(FS.Read(metaPath) or "") end)
+                if okm and type(m) == "table" then meta = m end
+            end
+            local function SaveMeta() pcall(function() FS.Write(metaPath, HS:JSONEncode(meta)) end) end
+            local function BodyVer(b) return #b .. "-" .. Djb(b:sub(1, 1024) .. b:sub(-1024)) end
             local found
-            for _, ext in ipairs({"png", "jpg", "webp"}) do                  -- a cached file is only trusted when it is a complete picture
-                local p = "GGDM/cache/img2_" .. h .. "." .. ext
+            local cands = {}
+            if meta and type(meta.file) == "string" then cands[#cands + 1] = "GGDM/cache/" .. meta.file end
+            for _, ext in ipairs({"png", "jpg", "webp"}) do cands[#cands + 1] = "GGDM/cache/img2_" .. h .. "." .. ext end        -- files of the older naming
+            for _, p in ipairs(cands) do                                    -- a cached file is only trusted when it is a complete picture
                 if FS.Exists(p) then
                     local okf = true
                     if GGDM.CacheVerify ~= false and not CacheOk[p] then
@@ -978,13 +1004,55 @@ function GGDM.ResolveImage(src, cb)
                     if okf then found = p; CacheOk[p] = true; break end
                 end
             end
+            -- Same link, new picture: ask the server once per session whether it changed (ETag / Last-Modified -> a tiny "304 not modified"
+            -- answer). A changed picture is saved under a NEW file name (the engine caches custom assets by file name) and the old file is deleted.
+            -- GGDM.CacheRevalidate = false turns this off, GGDM.RevalidateInterval (seconds, default 30) limits how often it asks.
+            if found and GGDM.CacheRevalidate ~= false and not Revalidated[src] then
+                Revalidated[src] = true
+                local now = os.time()
+                if not (meta and meta.t and math.abs(now - meta.t) < (GGDM.RevalidateInterval or 30)) then
+                    local hdr = {}
+                    if meta and meta.etag then hdr["If-None-Match"] = meta.etag end
+                    if meta and meta.lm then hdr["If-Modified-Since"] = meta.lm end
+                    local cheap = meta and (meta.etag or meta.lm)
+                    if cheap or not meta or (meta.len or 0) <= 524288 then      -- big pictures without validators are not downloaded again just to compare
+                        local st, body, rh = HttpRaw(src, hdr)
+                        if st == 304 and meta then
+                            meta.t = now; SaveMeta()
+                        elseif st == 200 and body then
+                            local k, whole = ImgKind(body)
+                            if k and whole then
+                                local ver = BodyVer(body)
+                                if meta and meta.ver == ver then
+                                    meta.etag, meta.lm, meta.t = Hdr(rh, "etag"), Hdr(rh, "last-modified"), now; SaveMeta()
+                                else
+                                    local newp = "GGDM/cache/img2_" .. h .. "-" .. ver .. "." .. k
+                                    FS.Write(newp, body)
+                                    local back = FS.Read(newp)
+                                    if back and #back == #body then
+                                        local old = found
+                                        found = newp; CacheOk[newp] = true
+                                        if old ~= newp then FS.Delete(old) end
+                                        meta = {file = newp:match("[^/]+$"), ver = ver, etag = Hdr(rh, "etag"), lm = Hdr(rh, "last-modified"), t = now, len = #body}
+                                        SaveMeta()
+                                        if GGDM._WantDims[src] then GGDM._ImgDims[src] = ImgDims(body) end
+                                        GGDM._Prof("picture changed on the server, saved again", 0)
+                                    else FS.Delete(newp) end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
             if found and GGDM._WantDims[src] and not GGDM._ImgDims[src] then GGDM._ImgDims[src] = ImgDims(FS.Read(found)) end
             if not found then
-                local body, kind, loose, looseKind
+                local body, kind, loose, looseKind, rhead
                 for try = 1, 3 do
-                    body = HttpGetRaw(src)
+                    local st, b, rh = HttpRaw(src)
+                    if not (st == 200 and b) then b, rh = HttpGetRaw(src), nil end
+                    body = b
                     local k, whole = ImgKind(body or "")
-                    if k and whole then kind = k; break end
+                    if k and whole then kind, rhead = k, rh; break end
                     if k then loose, looseKind = body, k end            -- looks like a picture but the ending is odd: last resort
                     CacheLogAdd("download " .. try .. "/3 was not a complete picture (" .. (body and #body or 0) .. " bytes): " .. src)
                     body = nil
@@ -995,7 +1063,8 @@ function GGDM.ResolveImage(src, cb)
                     warn("[GGDM] failed to load image: " .. src)
                     return cb(nil)
                 end
-                local p = "GGDM/cache/img2_" .. h .. "." .. kind
+                local ver = BodyVer(body)
+                local p = "GGDM/cache/img2_" .. h .. "-" .. ver .. "." .. kind
                 local t0 = os.clock()
                 for try = 1, 2 do
                     FS.Write(p, body)
@@ -1007,6 +1076,9 @@ function GGDM.ResolveImage(src, cb)
                 GGDM._Prof("writefile " .. math.floor(#body / 1024) .. "KB", (os.clock() - t0) * 1000)
                 if not found then return cb(nil) end
                 CacheOk[found] = true
+                meta = {file = found:match("[^/]+$"), ver = ver, etag = Hdr(rhead, "etag"), lm = Hdr(rhead, "last-modified"), t = os.time(), len = #body}
+                SaveMeta()
+                Revalidated[src] = true
                 if GGDM._WantDims[src] then GGDM._ImgDims[src] = ImgDims(body) end
             end
             local t1 = os.clock()
@@ -1135,7 +1207,7 @@ function GGDM.CacheInfo(cb)
         if FS.Supported() then
             for _, n in ipairs(FS.List("GGDM/cache")) do
                 out.files = out.files + 1
-                if n:match("^img") then out.images = out.images + 1 elseif n:match("^aud") then out.audio = out.audio + 1 end
+                if n:match("^img") and not n:match("%.meta$") then out.images = out.images + 1 elseif n:match("^aud") then out.audio = out.audio + 1 end
                 local b = FS.Read("GGDM/cache/" .. n)
                 if b then out.bytes = out.bytes + #b end
             end
@@ -1167,10 +1239,12 @@ function GGDM.Recache(links)
         if type(l) == "string" and l:match("^https?://") then
             ImgCache[l] = nil; AudCache[l] = nil
             local h = Djb(l)
-            for _, ext in ipairs({"png", "jpg", "webp"}) do
-                local p = "GGDM/cache/img2_" .. h .. "." .. ext
-                CacheOk[p] = nil
-                if FS.Exists(p) then FS.Delete(p); n = n + 1 end
+            Revalidated[l] = nil
+            for _, f in ipairs(FS.Supported() and FS.List("GGDM/cache") or {}) do      -- the picture in every version + its meta file
+                if f:sub(1, 5 + #h + 1) == "img2_" .. h .. "." or f:sub(1, 5 + #h + 1) == "img2_" .. h .. "-" then
+                    CacheOk["GGDM/cache/" .. f] = nil
+                    FS.Delete("GGDM/cache/" .. f); n = n + 1
+                end
             end
             for _, ext in ipairs({"png", "jpg"}) do                      -- files of older versions
                 local p = "GGDM/cache/img_" .. h .. "." .. ext
