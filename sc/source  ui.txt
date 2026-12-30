@@ -248,50 +248,83 @@ local S_SWITCH = "rbxasset://sounds/switch.wav"
 local S_PING   = "rbxasset://sounds/electronicpingshort.wav"
 local S_SWOOSH = "rbxasset://sounds/swoosh.wav"
 
-local SFX_VER, SFX_DIR = "v1", "GGDM_SFX"
-local BELL = {{1, 1}, {2.76, 0.32}, {5.4, 0.1}}   -- small, clear bell-like harmonics
-local SOFT = {{1, 1}, {2, 0.22}}
+local SFX_VER, SFX_DIR = "v2", "GGDM_SFX"
+-- partial tables: {ratio, amplitude, decay multiplier}. Real glass / metal is not a harmonic series: the partials are inharmonic and the
+-- high ones die much faster than the base tone, which is what makes a tap sound like glass or a metal rim instead of a "beep".
+local GLASS = {{1, 1, 1}, {2.32, 0.55, 1.7}, {4.25, 0.3, 2.6}, {6.63, 0.16, 3.6}}
+local METAL = {{1, 1, 1}, {2.76, 0.7, 1.5}, {5.40, 0.45, 2.2}, {8.93, 0.25, 3.2}}
+local CLANK = {{1, 1, 1}, {1.59, 0.8, 1.2}, {2.14, 0.65, 1.5}, {2.65, 0.5, 1.9}, {3.31, 0.35, 2.4}}
 
 local SFX_DEFS = {
-    click    = {0.09, {{len = 0.09, f0 = 1500, f1 = 700,  k = 48, h = SOFT}}},
-    hover    = {0.05, {{len = 0.05, f0 = 2700, f1 = 2400, k = 70, a = 0.004}}},
-    tick     = {0.04, {{len = 0.04, f0 = 2000, f1 = 1800, k = 90}}},
-    type     = {0.03, {{len = 0.03, f0 = 3300, f1 = 3100, k = 140}}},
-    toggle   = {0.17, {{len = 0.08, f0 = 660, k = 40, h = SOFT}, {t = 0.06, len = 0.11, f0 = 990, k = 34, h = SOFT}}},
-    tab      = {0.24, {{len = 0.24, f0 = 1320, k = 20, h = BELL}}},
-    pop      = {0.12, {{len = 0.12, f0 = 380, f1 = 1000, k = 26, a = 0.004}}},
-    open     = {0.38, {{len = 0.38, f0 = 300, f1 = 900, k = 6.5, a = 0.06, h = SOFT},
-                       {t = 0.05, len = 0.3, f0 = 450, f1 = 1350, k = 8, a = 0.05, v = 0.4}}},
-    close    = {0.30, {{len = 0.30, f0 = 900, f1 = 300, k = 9, a = 0.02, h = SOFT}}},
-    notify   = {0.55, {{len = 0.40, f0 = 1318.5, k = 8, h = BELL}, {t = 0.13, len = 0.42, f0 = 1760, k = 7.5, h = BELL}}},
-    error    = {0.32, {{len = 0.13, f0 = 210, f1 = 175, k = 16, h = {{1, 1}, {3, 0.3}, {5, 0.14}}},
-                       {t = 0.16, len = 0.16, f0 = 175, f1 = 150, k = 14, h = {{1, 1}, {3, 0.3}, {5, 0.14}}}}},
-    shutdown = {0.75, {{len = 0.75, f0 = 700, f1 = 90, k = 3.6, a = 0.01, h = SOFT}}},
-    poweroff = {0.50, {{len = 0.50, f0 = 520, f1 = 60, k = 6, a = 0.01, h = SOFT}}},
+    -- hover: a very light glass tick
+    hover    = {0.06, {{len = 0.06, f0 = 4200, k = 95, a = 0.0015, h = GLASS, v = 0.8}}},
+    -- tick: small metal tick (scroll / slider steps)
+    tick     = {0.05, {{len = 0.05, f0 = 3000, k = 85, a = 0.001, h = METAL, noise = 0.35, nk = 420}}},
+    -- type: tiny metal tap
+    type     = {0.04, {{len = 0.04, f0 = 3600, k = 130, a = 0.001, h = METAL, noise = 0.3, nk = 520}}},
+    -- click: metal button: a short snap + a bright ring + a little body underneath
+    click    = {0.12, {{len = 0.012, f0 = 1000, k = 400, noise = 1, nk = 380, lp = 0.55, v = 0.9, a = 0.0005},
+                       {len = 0.11, f0 = 2300, f1 = 2150, k = 55, a = 0.0008, h = METAL, v = 0.8},
+                       {len = 0.05, f0 = 190, f1 = 140, k = 80, a = 0.001, v = 0.45}}},
+    -- toggle: two glass taps, the second one higher
+    toggle   = {0.2, {{len = 0.11, f0 = 1760, k = 38, a = 0.0012, h = GLASS},
+                      {t = 0.07, len = 0.13, f0 = 2637, k = 32, a = 0.0012, h = GLASS}}},
+    -- tab: a glass chime
+    tab      = {0.3, {{len = 0.3, f0 = 2093, k = 15, a = 0.001, h = GLASS}}},
+    -- pop: a glass "plink" that rises
+    pop      = {0.14, {{len = 0.14, f0 = 1500, f1 = 2300, k = 34, a = 0.002, h = GLASS}}},
+    -- open: a metal shimmer going up (two bells and a soft airy swish)
+    open     = {0.5, {{len = 0.42, f0 = 1568, k = 8, a = 0.003, h = METAL, v = 0.8},
+                      {t = 0.07, len = 0.42, f0 = 2349, k = 8, a = 0.003, h = GLASS, v = 0.7},
+                      {len = 0.3, f0 = 800, k = 7, a = 0.08, noise = 0.35, nk = 7, lp = 0.2, v = 0.35}}},
+    close    = {0.4, {{len = 0.34, f0 = 2349, f1 = 2100, k = 10, a = 0.003, h = GLASS, v = 0.8},
+                      {t = 0.06, len = 0.34, f0 = 1568, f1 = 1400, k = 10, a = 0.003, h = METAL, v = 0.8}}},
+    -- notify: a clear two-note glass chime
+    notify   = {0.7, {{len = 0.5, f0 = 1976, k = 7, a = 0.001, h = GLASS},
+                      {t = 0.14, len = 0.52, f0 = 2637, k = 6.5, a = 0.001, h = GLASS}}},
+    -- error: dull metal clank, twice
+    error    = {0.4, {{len = 0.2, f0 = 520, f1 = 490, k = 17, a = 0.001, h = CLANK, noise = 0.4, nk = 260, lp = 0.4},
+                      {t = 0.15, len = 0.22, f0 = 440, f1 = 410, k = 15, a = 0.001, h = CLANK, v = 0.85}}},
+    -- shutdown / poweroff: a big metal bell falling away
+    shutdown = {0.9, {{len = 0.9, f0 = 880, f1 = 330, k = 4, a = 0.002, h = METAL}}},
+    poweroff = {0.6, {{len = 0.6, f0 = 1100, f1 = 380, k = 6, a = 0.002, h = METAL}}},
 }
 
 local function SynthWav(dur, notes, lazy)
-    local RATE, TAU = 24000, math.pi * 2
+    local RATE, TAU = 32000, math.pi * 2
     local function Breathe(i) if lazy and i % 3000 == 0 then task.wait() end end
     local n = math.floor(dur * RATE)
     local buf = {}
     for i = 1, n do buf[i] = 0 end
+    local seed = 12345
     for _, nt in ipairs(notes) do
         local s0, len = math.floor((nt.t or 0) * RATE), math.floor(nt.len * RATE)
         local f0 = nt.f0
         local ratio = (nt.f1 or f0) / f0
-        local harm, ph = nt.h or {{1, 1}}, 0
+        local harm, ph = nt.h or {{1, 1, 1}}, 0
+        local lpv = 0
         for i = 0, len - 1 do
             local idx = s0 + i + 1
             if idx > n then break end
             Breathe(i)
             local t = i / RATE
             ph = ph + TAU * f0 * ratio ^ (i / len) / RATE
+            local atk = math.min(t / (nt.a or 0.003), 1)
+            local rel = math.min(1, (len - i) / (RATE * 0.004))
             local v = 0
-            for _, h in ipairs(harm) do v = v + math.sin(ph * h[1]) * h[2] end
-            local env = math.min(t / (nt.a or 0.003), 1) * math.exp(-t * (nt.k or 30))
-                * math.min(1, (len - i) / (RATE * 0.004))
-            buf[idx] = buf[idx] + v * env * (nt.v or 1)
+            for _, h in ipairs(harm) do
+                if f0 * h[1] < 15500 then                       -- never above the Nyquist limit (it would alias into a harsh noise)
+                    v = v + math.sin(ph * h[1]) * h[2] * math.exp(-t * (nt.k or 30) * (h[3] or 1))
+                end
+            end
+            if nt.noise then
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                local r = seed / 1073741824 - 1
+                local lp = nt.lp or 0.7
+                lpv = lpv + (r - lpv) * lp
+                v = v + lpv * nt.noise * math.exp(-t * (nt.nk or ((nt.k or 30) * 3)))
+            end
+            buf[idx] = buf[idx] + v * atk * rel * (nt.v or 1)
         end
     end
     local peak = 0
