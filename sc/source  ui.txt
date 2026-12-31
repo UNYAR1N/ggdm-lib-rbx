@@ -2484,6 +2484,14 @@ function GGDM:CreateWindow(cfg)
     end
 
     if cfg.Logo then self.Logo_Pending = true; self:SetLogo(cfg.Logo) end
+    do   -- cfg.BackgroundImage / BackgroundVideo / BackgroundFolder: a picture, or a moving background from a raw folder link (no controls)
+        local bg = cfg.BackgroundVideo or cfg.BackgroundFolder or cfg.BackgroundImage
+        if cfg.BackgroundImageTransparency ~= nil then self._BgImageT = math.clamp(tonumber(cfg.BackgroundImageTransparency) or 0.5, 0, 1) end
+        if bg ~= nil and bg ~= "" then
+            if cfg.BackgroundFolder and bg == cfg.BackgroundFolder then bg = {Folder = bg} end
+            self:SetBackgroundImage(bg)
+        end
+    end
     task.defer(function()
         self:_Preload(function()
             if self.Destroyed then return end
@@ -5629,6 +5637,88 @@ do
     end
     VID.Decode = Decode
 
+    -- GGDM.ResolveFolder(link, cb): ONE link to a GitHub "raw" folder is enough.  The folder is listed (GitHub API, remembered on disk for offline use),
+    -- the clip's json (video.json / manifest.json / index.json / any .json) and its soundtrack (.mp3 / .ogg / .wav ...) are picked out by themselves.
+    -- cb({json = link, sound = link | nil, base = folder link}) or cb(nil, err).  Accepted links: raw.githubusercontent.com/<user>/<repo>/<branch>/<folder>,
+    -- github.com/<user>/<repo>/tree/<branch>/<folder>
+    local FolderMem = {}
+    local JSON_NAMES = {"video", "manifest", "index", "data", "anim", "animation", "clip", "bg", "background"}
+    local AUD_EXT = {mp3 = 1, ogg = 1, wav = 1, m4a = 1, flac = 1}
+    function VID.IsFolderLink(u)
+        if type(u) ~= "string" or not u:match("^https?://") then return false end
+        local p = u:gsub("[?#].*$", "")
+        if p:match("/$") then return true end
+        local last = p:match("([^/]+)$") or ""
+        if last:match("%.%w+$") then return false end
+        return p:match("raw%.githubusercontent%.com/[^/]+/[^/]+/.+") ~= nil or p:match("github%.com/[^/]+/[^/]+/tree/") ~= nil
+    end
+    local function ParseFolder(u)
+        u = u:gsub("[?#].*$", ""):gsub("/+$", "")
+        local o, r, rest = u:match("raw%.githubusercontent%.com/([^/]+)/([^/]+)/(.+)$")
+        if not o then o, r, rest = u:match("github%.com/([^/]+)/([^/]+)/tree/(.+)$") end
+        if not o then return nil end
+        rest = rest:gsub("^refs/heads/", "")
+        local br, path = rest:match("^([^/]+)/?(.*)$")
+        return o, r, br, path
+    end
+    local function Natural(a, b)
+        local function key(s) return (s:lower():gsub("%d+", function(d) return string.format("%09d", tonumber(d)) end)) end
+        return key(a) < key(b)
+    end
+    function GGDM.ResolveFolder(link, cb)
+        if FolderMem[link] then return cb(FolderMem[link]) end
+        local o, r, br, path = ParseFolder(link)
+        if not o then return cb(nil, "not a GitHub raw folder link: " .. tostring(link)) end
+        local base = string.format("https://raw.githubusercontent.com/%s/%s/%s/%s", o, r, br, path ~= "" and (path .. "/") or "")
+        local fname = "GGDM/cache/folder_" .. Djb(link) .. ".json"
+        task.spawn(function()
+            local names
+            local body = HttpGetRaw(string.format("https://api.github.com/repos/%s/%s/contents/%s?ref=%s", o, r, path, br))
+            if body then
+                local ok, list = pcall(function() return HttpService:JSONDecode(body) end)
+                if ok and type(list) == "table" and #list > 0 then
+                    names = {}
+                    for _, e in ipairs(list) do if type(e) == "table" and e.type == "file" and e.name then names[#names + 1] = tostring(e.name) end end
+                end
+            end
+            if names and #names > 0 then
+                if FS.Supported() then FS.MakeFolder("GGDM"); FS.MakeFolder("GGDM/cache"); FS.Write(fname, HttpService:JSONEncode(names)) end
+            else
+                local raw = FS.Read(fname)                                    -- rate limited / offline: use the listing remembered from last time
+                if raw then local ok, l = pcall(function() return HttpService:JSONDecode(raw) end); if ok and type(l) == "table" then names = l end end
+            end
+            if not names or #names == 0 then                                  -- last resort: the usual names
+                for _, n in ipairs(JSON_NAMES) do
+                    local b = HttpGetRaw(base .. n .. ".json")
+                    if b and Decode(b) then
+                        local res = {json = base .. n .. ".json", base = base}
+                        FolderMem[link] = res
+                        return cb(res)
+                    end
+                end
+                return cb(nil, "could not list the folder " .. tostring(link))
+            end
+            table.sort(names, Natural)
+            local jsons, snd = {}, nil
+            for _, n in ipairs(names) do
+                local ext = (n:match("%.(%w+)$") or ""):lower()
+                if ext == "json" then jsons[#jsons + 1] = n
+                elseif AUD_EXT[ext] and not snd then snd = n end
+            end
+            local pick
+            for _, k in ipairs(JSON_NAMES) do
+                for _, n in ipairs(jsons) do if n:lower():sub(1, #k) == k then pick = n break end end
+                if pick then break end
+            end
+            pick = pick or jsons[1]
+            if not pick then return cb(nil, "no .json in the folder " .. tostring(link)) end
+            local function Enc(n) return (n:gsub("[^%w%-%._~]", function(c) return string.format("%%%02X", c:byte()) end)) end
+            local res = {json = base .. Enc(pick), sound = snd and (base .. Enc(snd)) or nil, base = base}
+            FolderMem[link] = res
+            cb(res)
+        end)
+    end
+
     -- src: table (already decoded json), json text, or raw link; cb(data | nil, err)
     function VID.Load(src, cb)
         if type(src) == "table" then
@@ -5936,12 +6026,14 @@ do
             GoTo(1)
             if cfg.OnReady then task.spawn(pcall, cfg.OnReady, v) end
             if cfg.Autoplay ~= false then
+                v.AutoPending = true                          -- about to play: the big play mark must not show
                 if (GGDM._PreloadN or 0) > 0 then            -- the window is still loading: start playing when it opens, not behind the loading screen
                     task.spawn(function()
                         while (GGDM._PreloadN or 0) > 0 and not destroyed do task.wait(0.1) end
+                        v.AutoPending = false
                         if not destroyed and not v.Playing then v:Play() end
                     end)
-                else v:Play() end
+                else v:Play(); v.AutoPending = false end
             end
         end
 
@@ -6041,7 +6133,28 @@ do
         end
         local gen = 0
         local Start
+        local folder = cfg.Folder or cfg.Raw or cfg.Dir
+        if not folder and type(src) == "string" and VID.IsFolderLink(src) then folder = src end
+        local folderDone = folder == nil
         Start = function()
+        if not folderDone then
+            local g0 = gen
+            GGDM.ResolveFolder(folder, function(r, err)
+                if destroyed or g0 ~= gen then return end
+                if not r then
+                    Msg.Text = "Video failed to load"; jobDone()
+                    warn("[GGDM] video: " .. tostring(err))
+                    if cfg.OnError then task.spawn(pcall, cfg.OnError, err) end
+                    return
+                end
+                folderDone = true
+                src = r.json
+                if type(cfg.Json) ~= "string" or VID.IsFolderLink(cfg.Json) then cfg.Json = r.json end
+                if cfg.Sound == nil and r.sound then cfg.Sound = r.sound end
+                Start()
+            end)
+            return
+        end
         local myGen = gen
         local function Stale() return destroyed or myGen ~= gen end
         VID.Load(src, function(d, err)
@@ -6339,7 +6452,7 @@ do
             BackgroundTransparency = 1, Parent = Stage})
         local vid
         vid = VID.New({Parent = Center, Size = UDim2.fromScale(1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-            Json = cfg.Json or cfg.Url, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
+            Json = cfg.Json or cfg.Url, Folder = cfg.Folder or cfg.Raw or cfg.Dir, Image = cfg.Image, Images = cfg.Images, Sheet = cfg.Sheet, Sheets = cfg.Sheets, Frames = cfg.Frames, Count = cfg.Count,
             Columns = cfg.Columns, Cols = cfg.Cols, FrameWidth = cfg.FrameWidth, FrameHeight = cfg.FrameHeight, FrameW = cfg.FrameW, FrameH = cfg.FrameH,
             PerSheet = cfg.PerSheet, Pad = cfg.Pad, Gutter = cfg.Gutter, ImagePattern = cfg.ImagePattern, Pattern = cfg.Pattern, SheetCount = cfg.SheetCount, FPS = cfg.FPS, Fps = cfg.Fps, Delays = cfg.Delays, Speed = cfg.Speed, Smooth = cfg.Smooth, Debug = cfg.Debug, MultiPlay = cfg.MultiPlay, Fit = cfg.Fit, fit = cfg.fit,
             Sound = cfg.Sound, Loop = cfg.Loop, Autoplay = cfg.Autoplay, Volume = cfg.Volume, Corner = 0,
@@ -6391,17 +6504,17 @@ do
         end
 
         do
-            local Ctl = Create("CanvasGroup", {Name = "Controls", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 64),
+            local Ctl = Create("CanvasGroup", {Name = "Controls", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 50),
                 BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 0, ZIndex = 100, Visible = ctlOn, Parent = Stage})
             api._ctl = Ctl
             local Shade = Create("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 100, Parent = Ctl})
-            Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.25)}), Parent = Shade})
+            Create("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.4)}), Parent = Shade})
             local RED = Color3.fromRGB(255, 48, 64)
             local ACC = Theme.Accent                  -- progress / knob / loop follow the GGDM theme
             -- progress ---------------------------------------------------
-            local Hit = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8),
-                Size = UDim2.new(1, -20, 0, 18), ZIndex = 102, Parent = Ctl})
-            local Rail = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = W1,
+            local Hit = Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 3),
+                Size = UDim2.new(1, -20, 0, 14), ZIndex = 102, Parent = Ctl})
+            local Rail = Create("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = W1,
                 BackgroundTransparency = 0.7, BorderSizePixel = 0, ZIndex = 103, Parent = Hit}, {Round()})
             local Fill = Create("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = ACC, BorderSizePixel = 0, ZIndex = 104, Parent = Rail}, {Round()})
             local Knob = Create("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(0, 0), BackgroundColor3 = ACC,
@@ -6416,7 +6529,7 @@ do
                 Tip.Position = UDim2.fromOffset(x, Hit.AbsolutePosition.Y - Stage.AbsolutePosition.Y - 2)
             end
             -- buttons row --------------------------------------------------
-            local Row = Create("Frame", {Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 30), BackgroundTransparency = 1, ZIndex = 102, Parent = Ctl})
+            local Row = Create("Frame", {Position = UDim2.fromOffset(10, 18), Size = UDim2.new(1, -20, 0, 30), BackgroundTransparency = 1, ZIndex = 102, Parent = Ctl})
             local function Btn(x, w)
                 return Create("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(x, 0), Size = UDim2.fromOffset(w, 30), ZIndex = 103, Parent = Row})
             end
@@ -6634,7 +6747,7 @@ do
 
             -- behaviour ----------------------------------------------------------
             local function Mark()
-                playIc.Visible = not vid.Playing; pauseIc.Visible = vid.Playing
+                local pl = vid.Playing or vid.AutoPending; playIc.Visible = not pl; pauseIc.Visible = pl
             end
             local function SetVolIcon(instant)
                 local vv = vid.Volume
@@ -6705,7 +6818,7 @@ do
             end
             local hoverBar = false
             local function Grow(on)
-                Tween(Rail, 0.15, {Size = UDim2.new(1, 0, 0, on and 5 or 3)})
+                Tween(Rail, 0.15, {Size = UDim2.new(1, 0, 0, on and 4 or 2)})
                 Tween(Knob, 0.15, {Size = UDim2.fromOffset(on and 13 or 0, on and 13 or 0)})
             end
             local wasPlaying = false
@@ -6760,7 +6873,8 @@ do
                 if not Card.Parent and not api.Fullscreen then return end
                 local d = vid:GetDuration()
                 local pl = vid.Playing
-                if lastMark ~= pl then lastMark = pl; Mark() end
+                local mk = pl or vid.AutoPending or false
+                if lastMark ~= mk then lastMark = mk; Mark() end
                 uiT = uiT + (dt or 0)
                 if (shown or not pl or dragging) and uiT >= 0.05 then          -- the bar is invisible while it is hidden: no need to animate it, 20 updates/s is enough
                     uiT = 0
@@ -6774,7 +6888,7 @@ do
                     local txt = Fmt(vid.Time) .. " / " .. Fmt(d)
                     if txt ~= lastTxt then lastTxt = txt; TimeL.Text = txt end
                 end
-                local want = ctlOn and ((not vid.Playing) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6))
+                local want = ctlOn and ((not vid.Playing and not vid.AutoPending) or hoverCtl or dragging or volDrag or (os.clock() - lastAct < 2.6))
                 if want ~= shown then
                     shown = want
                     if want then Ctl.Visible = true end
@@ -6784,7 +6898,7 @@ do
                         task.delay(0.36, function() if not shown then Ctl.Visible = false end end)   -- invisible bar must not eat clicks
                     end
                 end
-                if not vid.Playing and Big.GroupTransparency >= 0.99 and vid.Ready and d > 0 and vid.Idx and vid.Idx <= 1 and vid.Time <= 0.01 then
+                if not vid.Playing and not vid.AutoPending and Big.GroupTransparency >= 0.99 and vid.Ready and d > 0 and vid.Idx and vid.Idx <= 1 and vid.Time <= 0.01 then
                     -- first frame, never played: leave the big play mark visible like YouTube
                     bigPlay.Visible = true; bigPause.Visible = false
                     Big.GroupTransparency = 0.05; BigScale.Scale = 1
@@ -9283,7 +9397,46 @@ function Win:GetUnlocked()
 end
 
 -- backgrounds ---------------------------------------------------------------
+-- Window:SetBackgroundImage(src): a picture (asset id / link), or a moving background (no controls, always muted unless Sound is given):
+--   a link to a GitHub raw FOLDER:  "https://raw.githubusercontent.com/user/repo/main/bg/"   (the json + soundtrack inside are found by themselves)
+--   a table: {Folder = link} / {Json = link} / {Image = {...}, Frames =, Columns =, FrameWidth =, FrameHeight =} + Fit (default false = covers), Speed, Loop (default true), Sound
+local function IsMovingBg(src)
+    if type(src) == "table" then return src.Folder ~= nil or src.Raw ~= nil or src.Dir ~= nil or src.Json ~= nil or src.Url ~= nil or src.Image ~= nil or src.Images ~= nil or src.Sheet ~= nil or src.ImagePattern ~= nil end
+    return type(src) == "string" and (GGDM.Video.IsFolderLink(src) or src:gsub("[?#].*$", ""):lower():match("%.json$") ~= nil)
+end
 function Win:SetBackgroundImage(src)
+    if self._BgVideo then pcall(function() self._BgVideo:Destroy() end); self._BgVideo = nil end
+    if self._BgHolder then pcall(function() self._BgHolder:Destroy() end); self._BgHolder = nil end
+    if IsMovingBg(src) then
+        if self._BgImage then self._BgImage.Visible = false end
+        local c = {}
+        if type(src) == "table" then for k, x in pairs(src) do c[k] = x end else c.Folder = src; if not src:gsub("[?#].*$", ""):lower():match("%.json$") then c.Folder = src else c.Folder = nil; c.Json = src end end
+        if c.Sound == nil or c.Sound == true then c.Sound = (c.Sound == true) and nil or false end
+        if c.Loop == nil then c.Loop = true end
+        if c.Fit == nil then c.Fit = false end
+        c.Autoplay = true
+        c.Corner = 0
+        local holder = Create("CanvasGroup", {Name = "GGDM_BgVideo", BackgroundTransparency = 1, BorderSizePixel = 0, Active = false,
+            GroupTransparency = self._BgImageT or 0.5, Position = UDim2.fromOffset(-100, -100), Size = UDim2.new(1, 200, 1, 200), ZIndex = 0, Parent = self.Backdrop})
+        self._BgHolder = holder
+        c.Parent = holder; c.Size = UDim2.fromScale(1, 1); c.ZIndex = 1
+        local ok, vid = pcall(GGDM.Video.New, c)
+        if not ok then warn("[GGDM] background video: " .. tostring(vid)); return end
+        self._BgVideo = vid
+        for _, d in ipairs(holder:GetDescendants()) do if d:IsA("GuiObject") then d.Active = false end end
+        local acc, conn = 0, nil
+        conn = RunService.RenderStepped:Connect(function(dt)          -- only plays while the window is open
+            if not (vid.Frame and vid.Frame.Parent) or self.Destroyed then conn:Disconnect() return end
+            acc = acc + dt
+            if acc < 0.4 then return end
+            acc = 0
+            if vid.Ready then
+                if self.Opened and not vid.Playing then vid:Play()
+                elseif not self.Opened and vid.Playing then vid:Pause() end
+            end
+        end)
+        return
+    end
     if not self._BgImage then
         self._BgImage = Create("ImageLabel", {Position = UDim2.fromOffset(-100, -100), Size = UDim2.new(1, 200, 1, 200),
             BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop, ImageTransparency = self._BgImageT or 0.5,
@@ -9297,6 +9450,7 @@ end
 function Win:SetBackgroundImageTransparency(v)
     self._BgImageT = math.clamp(tonumber(v) or 0.5, 0, 1)
     if self._BgImage then self._BgImage.ImageTransparency = self._BgImageT end
+    if self._BgHolder then self._BgHolder.GroupTransparency = self._BgImageT end
 end
 function Win:SetBackgroundTransparency(v)
     self.BackdropAlpha = math.clamp(tonumber(v) or 0.3, 0, 1)
